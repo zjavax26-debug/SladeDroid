@@ -141,14 +141,12 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle --no-daemon :app:assembleRelease :plugin-sample:assembleRelease
+        run: gradle --no-daemon :app:assembleRelease
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: SladeDroid-Release-APKs
-          path: |
-            app/build/outputs/apk/release/*.apk
-            plugin-sample/build/outputs/apk/release/*.apk
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 30
