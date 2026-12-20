@@ -3,7 +3,7 @@
 1. Upload exactly one project `.zip` file to the **repository root** (the same level as this `.github` folder) and commit it to `main`.
 2. The `Import SladeDroid ZIP and build APK` workflow starts automatically.
 3. It extracts the ZIP, copies the project files into the repository root, removes the uploaded ZIP, configures Release signing from GitHub Actions secrets, and commits the imported source.
-4. It runs the Java core tests and builds Release APKs for the app and the sample plugin.
+4. It runs the Java core tests and builds the signed SladeDroid app Release APK.
 5. Download them from **Actions → workflow run → Artifacts → SladeDroid-Release-APKs**.
 
 Upload one ZIP at a time. The ZIP may contain a single enclosing folder (for example `SladeDroid/`); the workflow detects the folder containing `settings.gradle` and imports its contents.
