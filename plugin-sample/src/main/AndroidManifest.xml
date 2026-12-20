@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:allowBackup="false" android:label="SladeDroid plugin: Checksum">
+        <!-- A plugin is just an activity answering com.sladedroid.action.PLUGIN -->
+        <activity
+            android:name=".ChecksumActivity"
+            android:exported="true"
+            android:label="Checksum (SHA-256)"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="com.sladedroid.action.PLUGIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="sladedroid.ops" android:value="custom" />
+        </activity>
+    </application>
+</manifest>

@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+def releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+
+android {
+    namespace 'com.sladedroid'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.sladedroid'
+        minSdk 21
+        targetSdk 34          // keep < 35: no forced edge-to-edge
+        versionCode 1
+        versionName '1.0'
+    }
+
+    if (releaseKeystorePath) {
+        signingConfigs {
+            release {
+                storeFile file(releaseKeystorePath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (releaseKeystorePath) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+// No dependencies on purpose: only the Android framework -> tiny APK.
