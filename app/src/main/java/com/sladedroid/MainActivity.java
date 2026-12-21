@@ -31,7 +31,7 @@ public class MainActivity extends Activity {
     final ArrayList<Panel> tabs = new ArrayList<>();
     int cur = -1, reqSeq = 100;
     final HashMap<Integer, ResultCb> results = new HashMap<>();
-    FrameLayout root, content; LinearLayout tabStrip, drawer; View scrim; HorizontalScrollView tabScroll; TextView titleTv;
+    FrameLayout root, content; LinearLayout tabStrip, drawer; View topBar; View scrim; HorizontalScrollView tabScroll; TextView titleTv;
     boolean drawerOpen;
 
     @Override protected void onCreate(Bundle b) {
@@ -67,7 +67,7 @@ public class MainActivity extends Activity {
     void build() {
         root = new FrameLayout(this); root.setBackgroundColor(Theme.bg);
         LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL); top.setBackgroundColor(Theme.bar);
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL); top.setBackgroundColor(Theme.bar); topBar = top;
         top.addView(Ui.ibtn(this, "☰", v -> toggleDrawer()));
         titleTv = Ui.tv(this, "SladeDroid", 18, Theme.barText);
         titleTv.setTypeface(null, Typeface.BOLD); titleTv.setSingleLine(true); titleTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -104,13 +104,14 @@ public class MainActivity extends Activity {
         ArrayList<File> roots = new ArrayList<>();
         File in = Environment.getExternalStorageDirectory();
         roots.add(in);
-        item(it, "▣  " + L.t("internal"), () -> openDir(in));
+        storageItem(it, "▣  " + L.t("internal"), in, () -> openDir(in));
         File[] ext = getExternalFilesDirs(null);
         if (ext != null) for (File f : ext) {
             if (f == null) continue;
             String p = f.getAbsolutePath(); int k = p.indexOf("/Android");
-            if (k > 0 && !roots.contains(new File(p.substring(0, k)))) { File r = new File(p.substring(0, k)); roots.add(r); item(it, "▣  " + L.t("sdcard") + " (" + r.getName() + ")", () -> openDir(r)); }
+            if (k > 0 && !roots.contains(new File(p.substring(0, k)))) { File r = new File(p.substring(0, k)); roots.add(r); storageItem(it, "▣  " + L.t("sdcard") + " (" + r.getName() + ")", r, () -> openDir(r)); }
         }
+        recentBox = new LinearLayout(this); recentBox.setOrientation(LinearLayout.VERTICAL); it.addView(recentBox);
         item(it, "⇩  " + L.t("downloads"), () -> openDir(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)));
         item(it, "▤  SladeDroid", () -> { File f = new File(in, "SladeDroid"); f.mkdirs(); openDir(f); });
         item(it, "▢  " + L.t("app_data"), () -> openDir(getFilesDir()));
@@ -123,6 +124,53 @@ public class MainActivity extends Activity {
         return d;
     }
 
+    final ArrayList<Runnable> storageUpd = new ArrayList<>();
+    LinearLayout recentBox;
+
+    /** Most recently visited folders (newest first, max 6), kept in preferences. */
+    static void addRecent(File d) {
+        if (d == null) return;
+        String p = d.getAbsolutePath();
+        ArrayList<String> l = new ArrayList<>();
+        l.add(p);
+        for (String x : Prefs.s("recent", "").split("\n")) if (!x.isEmpty() && !x.equals(p) && l.size() < 6) l.add(x);
+        StringBuilder sb = new StringBuilder();
+        for (String x : l) sb.append(x).append('\n');
+        Prefs.put("recent", sb.toString());
+    }
+
+    void fillRecent() {
+        recentBox.removeAllViews();
+        boolean first = true;
+        for (String x : Prefs.s("recent", "").split("\n")) {
+            File d = new File(x);
+            if (x.isEmpty() || !d.isDirectory()) continue;
+            if (first) { TextView h = Ui.tv(this, L.t("recent").toUpperCase(), 11, Theme.sub); h.setPadding(Ui.dp(20), Ui.dp(10), 0, Ui.dp(2)); recentBox.addView(h); first = false; }
+            item(recentBox, "◷  " + (d.getName().isEmpty() ? "/" : d.getName()), () -> openDir(d));
+        }
+    }
+
+    /** Drawer entry with a usage bar and "X free of Y" (like MiXplorer's storage list). */
+    void storageItem(LinearLayout l, String t, File root, Runnable open) {
+        LinearLayout b = new LinearLayout(this); b.setOrientation(LinearLayout.VERTICAL); b.setPadding(Ui.dp(20), Ui.dp(10), Ui.dp(16), Ui.dp(10)); b.setBackground(Ui.ripple(0));
+        TextView n = Ui.tv(this, t, 15, Theme.text);
+        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(1000);
+        pb.setProgressTintList(android.content.res.ColorStateList.valueOf(Theme.accent));
+        TextView f = Ui.tv(this, "", 12, Theme.sub);
+        b.addView(n); b.addView(pb, new LinearLayout.LayoutParams(Ui.MP, Ui.dp(10))); b.addView(f);
+        Runnable upd = () -> {
+            long tot = root.getTotalSpace(), free = root.getUsableSpace();
+            if (tot <= 0) { pb.setVisibility(View.GONE); f.setVisibility(View.GONE); return; }
+            pb.setVisibility(View.VISIBLE); f.setVisibility(View.VISIBLE);
+            pb.setProgress((int) ((tot - free) * 1000L / tot));
+            f.setText(L.f("free_of", Fmt.size(free), Fmt.size(tot)));
+        };
+        upd.run(); storageUpd.add(upd);
+        b.setOnClickListener(x -> { closeDrawer(); open.run(); });
+        l.addView(b, new LinearLayout.LayoutParams(Ui.MP, Ui.WC));
+    }
+
     void item(LinearLayout l, String t, Runnable r) {
         TextView v = Ui.tv(this, t, 15, Theme.text);
         v.setPadding(Ui.dp(20), 0, Ui.dp(12), 0); v.setGravity(Gravity.CENTER_VERTICAL); v.setBackground(Ui.ripple(0));
@@ -130,7 +178,17 @@ public class MainActivity extends Activity {
         l.addView(v, new LinearLayout.LayoutParams(Ui.MP, Ui.dp(50)));
     }
 
-    void toggleDrawer() { if (drawerOpen) closeDrawer(); else { drawerOpen = true; scrim.setVisibility(View.VISIBLE); drawer.animate().translationX(0).setDuration(180).start(); } }
+    /** Immersive mode for full-screen editors: hides the top bar, tab strip and system bars. */
+    void setFull(boolean f) {
+        topBar.setVisibility(f ? View.GONE : View.VISIBLE);
+        tabScroll.setVisibility(f ? View.GONE : View.VISIBLE);
+        View d = getWindow().getDecorView();
+        if (f) d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        else { d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE); bars(); }
+    }
+
+    void toggleDrawer() { if (drawerOpen) closeDrawer(); else { for (Runnable u : storageUpd) u.run(); fillRecent(); drawerOpen = true; scrim.setVisibility(View.VISIBLE); drawer.animate().translationX(0).setDuration(180).start(); } }
     void closeDrawer() { drawerOpen = false; scrim.setVisibility(View.GONE); drawer.animate().translationX(-Ui.dp(300)).setDuration(180).start(); }
 
     void openDir(File d) {
@@ -148,6 +206,7 @@ public class MainActivity extends Activity {
 
     void select(int i) {
         if (i < 0 || i >= tabs.size()) return;
+        if (cur >= 0 && cur < tabs.size() && cur != i) tabs.get(cur).onHide();
         cur = i;
         content.removeAllViews();
         Panel p = tabs.get(i);
@@ -186,7 +245,7 @@ public class MainActivity extends Activity {
         p.confirmClose(() -> {
             int i = tabs.indexOf(p);
             if (i < 0) return;
-            p.close(); tabs.remove(i); content.removeAllViews();
+            p.onHide(); p.close(); tabs.remove(i); content.removeAllViews();
             if (tabs.isEmpty()) addTab(new ExplorerView(startDir())); else select(Math.min(i, tabs.size() - 1));
         });
     }
@@ -204,6 +263,7 @@ public class MainActivity extends Activity {
     void openFile(File f) {
         String n = f.getName().toLowerCase(Locale.ROOT);
         if (Archive.looksLikeArchive(n)) { openArchive(f); return; }
+        if (VideoPanel.isVideo(n)) { addTab(new VideoPanel(f)); return; }
         if (f.length() > 48L * 1024 * 1024) { Ui.toast(L.t("too_big")); return; }
         Entry e = Entry.ofFile(f);
         e.type = Types.quick(f.getName(), "", true);
@@ -219,7 +279,8 @@ public class MainActivity extends Activity {
         }
         final Archive[] r = new Archive[1];
         busy(L.t("opening"), () -> r[0] = Archive.open(f), err -> {
-            if (err != null) Ui.toast(L.t("open_fail") + ": " + err.getMessage()); else addTab(new ArchiveView(r[0]));
+            if (err != null) Ui.toast(L.t("open_fail") + ": " + err.getMessage());
+            else { addTab(new ArchiveView(r[0])); if (r[0].recovered > 0) Ui.info(this, f.getName(), L.f("recovered_msg", r[0].recovered)); }
         });
     }
 
@@ -260,6 +321,8 @@ public class MainActivity extends Activity {
                 if ((p = existing(e, SoundPanel.class)) == null) p = new SoundPanel(a, e, t); break;
             case Types.TEXTURES: case Types.PNAMES: if ((p = existing(e, TexturePanel.class)) == null) p = new TexturePanel(a, e, t); break;
             case Types.ARCHIVE: openEmbedded(e); return;
+            case Types.VIDEO: openEmbeddedVideo(e); return;
+            case Types.ENDOOM: if ((p = existing(e, EndoomPanel.class)) == null) p = new EndoomPanel(a, e); break;
             default: if ((p = existing(e, HexPanel.class)) == null) p = new HexPanel(a, e);
         }
         showOrAdd(tabs.contains(p) ? p : null, p);
@@ -283,16 +346,33 @@ public class MainActivity extends Activity {
         } catch (IOException x) { Ui.toast(String.valueOf(x.getMessage())); }
     }
 
+    void openEmbeddedVideo(Entry e) {
+        try {
+            File d = new File(getCacheDir(), "vid"); d.mkdirs();
+            File f = new File(d, Fmt.safe(e.name.contains(".") ? e.name : e.name + ".mp4", false));
+            try (FileOutputStream o = new FileOutputStream(f)) { e.writeTo(o); }
+            addTab(new VideoPanel(f));
+        } catch (IOException x) { Ui.toast(String.valueOf(x.getMessage())); }
+    }
+
     boolean handleIntent(Intent in) {
         if (in == null || !Intent.ACTION_VIEW.equals(in.getAction()) || in.getData() == null) return false;
         Uri u = in.getData();
         File f;
+        String mime = in.getType() != null ? in.getType() : getContentResolver().getType(u);
+        if (!"file".equals(u.getScheme()) && mime != null && mime.startsWith("video/")) {      // play in place, never copy a video
+            String n = nameOf(u);
+            if (tabs.isEmpty()) addTab(new ExplorerView(startDir()));
+            addTab(new VideoPanel(u, n == null ? "video" : n));
+            return true;
+        }
         if ("file".equals(u.getScheme())) f = new File(u.getPath());
         else {
             try {
                 String n = nameOf(u);
+                if (n == null) n = mime != null && mime.startsWith("image/") ? "opened.png" : "opened.wad";
                 File d = new File(getCacheDir(), "in"); d.mkdirs();
-                f = new File(d, n == null ? "opened.wad" : Fmt.safe(n, false));
+                f = new File(d, Fmt.safe(n, false));
                 try (InputStream is = getContentResolver().openInputStream(u); OutputStream os = new FileOutputStream(f)) {
                     byte[] b = new byte[65536]; int k;
                     while ((k = is.read(b)) > 0) os.write(b, 0, k);
@@ -403,19 +483,23 @@ public class MainActivity extends Activity {
         String[] langs = {"Auto", "English", "Español"};
         String lg = Prefs.s("lang", "auto");
         String[] it = {L.t("theme") + ": " + Theme.NAMES[Prefs.i("theme", 0)], L.t("language") + ": " + langs[lg.equals("en") ? 1 : lg.equals("es") ? 2 : 0],
-                L.t("base_res") + ": " + (Prefs.s("base", "").isEmpty() ? "-" : new File(Prefs.s("base", "")).getName()), L.t("hidden") + ": " + (Prefs.b("hidden", false) ? "ON" : "OFF")};
+                L.t("base_res") + ": " + (Prefs.s("base", "").isEmpty() ? "-" : new File(Prefs.s("base", "")).getName()), L.t("hidden") + ": " + (Prefs.b("hidden", false) ? "ON" : "OFF"),
+                L.t("backup_bk") + ": " + (Prefs.b("backup_bk", true) ? "ON" : "OFF"),
+                L.t("dup_pref") + ": " + new String[]{L.t("dup_choice_ask"), L.t("dup_choice_keep"), L.t("dup_choice_remove")}[Prefs.i("dup_choice", 0)]};
         Ui.choose(this, L.t("settings"), it, i -> {
             switch (i) {
                 case 0: Ui.choose(this, L.t("theme"), Theme.NAMES, k -> { Prefs.put("theme", k); restart(); }); break;
                 case 1: Ui.choose(this, L.t("language"), langs, k -> { Prefs.put("lang", k == 1 ? "en" : k == 2 ? "es" : "auto"); restart(); }); break;
                 case 2: Ui.prompt(this, L.t("base_res"), Prefs.s("base", ""), s -> { Prefs.put("base", s.trim()); Ui.toast(L.t("base_hint")); }); break;
-                default: Prefs.put("hidden", !Prefs.b("hidden", false)); break;
+                case 3: Prefs.put("hidden", !Prefs.b("hidden", false)); break;
+                case 4: Prefs.put("backup_bk", !Prefs.b("backup_bk", true)); break;
+                default: Prefs.put("dup_choice", (Prefs.i("dup_choice", 0) + 1) % 3); break;
             }
         });
     }
 
     void about() {
-        Ui.info(this, "SladeDroid 1.0", L.t("about_text"));
+        Ui.info(this, "SladeDroid 1.1", L.t("about_text"));
     }
 
     void restart() {

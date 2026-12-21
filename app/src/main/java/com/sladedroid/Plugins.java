@@ -197,6 +197,7 @@ final class Plugins {
                         int h2 = -1; for (int m : r.maps()) if (r.entries.get(m).name.equalsIgnoreCase(a.entries.get(head).name)) h2 = m;
                         if (h2 < 0) { Ui.toast(L.t("not_found")); return; }
                         int e1 = a.mapEnd(head), e2 = r.mapEnd(h2);
+                        a.pushUndo();
                         for (int i = e1 - 1; i > head; i--) a.entries.remove(i);
                         for (int i = h2 + 1; i < e2; i++) { Entry k = r.entries.get(i).copy(); k.data = r.entries.get(i).data(); k.src = null; k.zipName = null; a.entries.add(head + (i - h2), k); }
                         a.modified = true;
@@ -240,7 +241,7 @@ final class Plugins {
                         byte[] d = Entry.ofFile(f).bytes();
                         Ui.confirm(MainActivity.I, L.t("import_output") + " (" + Fmt.size(d.length) + ")", () -> {
                             Entry n = new Entry(Fmt.safe(e.name, false) + "_OUT", d);
-                            if (a != null) { a.entries.add(a.entries.indexOf(e) + 1, n); a.modified = true; MainActivity.I.refreshTabs(); }
+                            if (a != null) { a.pushUndo(); a.entries.add(a.entries.indexOf(e) + 1, n); a.modified = true; MainActivity.I.refreshTabs(); }
                         });
                     } catch (IOException x) { Ui.toast(String.valueOf(x.getMessage())); }
                 });

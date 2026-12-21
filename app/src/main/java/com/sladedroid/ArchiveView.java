@@ -27,6 +27,8 @@ class ArchiveView extends Panel {
     final LinearLayout root, selBar; final HorizontalScrollView selScroll;
     final ListView list; final EditText search; final TextView filterBtn, status;
     final BaseAdapter ad;
+    final TextView undoBtn;
+    final IdentityHashMap<Entry, Boolean> dups = new IdentityHashMap<>();
     final AtomicBoolean cancel = new AtomicBoolean();
 
     ArchiveView(Archive a) {
@@ -42,6 +44,8 @@ class ArchiveView extends Panel {
             public void afterTextChanged(Editable s) { refresh(); }
         });
         hdr.addView(search, new LinearLayout.LayoutParams(0, Ui.dp(46), 1));
+        undoBtn = Ui.btn(c, "↶", v -> undo()); undoBtn.setTextColor(Theme.text); undoBtn.setTextSize(18); undoBtn.setVisibility(View.GONE);
+        hdr.addView(undoBtn);
         filterBtn = Ui.btn(c, L.t(FILTERS[0]) + " ▾", v -> chooseFilter());
         hdr.addView(filterBtn);
         TextView more = Ui.ibtn(c, "⋮", v -> menu(v)); more.setTextColor(Theme.text);
@@ -88,7 +92,7 @@ class ArchiveView extends Panel {
             boolean dir = e.type == Types.FOLDER;
             ic.set(dir, dir ? "" : Fmt.tag(e.type), Fmt.color(e.type));
             n.setText(e.name);
-            s.setText(dir ? "" : L.t("type_" + e.type) + " · " + Fmt.size(e.size()));
+            s.setText(dir ? "" : L.t("type_" + e.type) + " · " + Fmt.size(e.size()) + (dups.containsKey(e) ? "  ·  ⚠ " + L.t("dup_badge") : ""));
             ix.setText(a.kind == Archive.WAD && i >= 0 ? String.valueOf(i) : "");
             setBackgroundColor(sel.contains(e) ? Theme.sel : 0);
         }
@@ -134,6 +138,9 @@ class ArchiveView extends Panel {
 
     void refresh() {
         shown.clear(); idx.clear();
+        dups.clear();
+        for (Archive.DupGroup g : a.duplicateGroups()) for (Entry d : g.entries) dups.put(d, Boolean.TRUE);
+        undoBtn.setVisibility(a.canUndo() ? View.VISIBLE : View.GONE);
         String q = search.getText().toString().trim().toUpperCase(Locale.ROOT);
         boolean wad = a.kind == Archive.WAD;
         HashSet<Integer> ms = new HashSet<>();
@@ -206,6 +213,7 @@ class ArchiveView extends Panel {
         add(L.t("copy"), () -> copy(false)); add(L.t("cut"), () -> copy(true));
         if (a.kind == Archive.WAD) { add("▲", () -> move(true)); add("▼", () -> move(false)); }
         add(L.t("duplicate"), this::duplicate);
+        if (sel.size() == 1 && SpritePanel.isSpriteName(sel.iterator().next().name) && ArchiveInfo.isImage(sel.iterator().next().type)) add(L.t("sprite_rot"), () -> c.addTab(new SpritePanel(a, sel.iterator().next())));
         if (sel.size() == 1) { add(L.t("properties"), this::props); add(L.t("plugins"), () -> Plugins.runCustom(a, sel.iterator().next())); add(L.t("view_hex"), () -> c.openHex(a, sel.iterator().next())); }
         add(L.t("select_all"), () -> { for (Entry e : shown) if (e.type != Types.FOLDER) sel.add(e); ad.notifyDataSetChanged(); buildSelBar(); });
         add("✕", () -> { sel.clear(); ad.notifyDataSetChanged(); buildSelBar(); });
@@ -224,6 +232,7 @@ class ArchiveView extends Panel {
     void newEntry() {
         Ui.prompt(c, L.t("new_entry"), a.kind == Archive.WAD ? "NEWLUMP" : "new.txt", s -> {
             if (s.trim().isEmpty()) return;
+            a.pushUndo();
             Entry e;
             if (a.kind == Archive.WAD) e = new Entry(wadName(s.trim()), new byte[0]);
             else { int k = s.lastIndexOf('/'); e = new Entry(s.substring(k + 1), new byte[0]); e.dir = cur + (k >= 0 ? s.substring(0, k + 1) : ""); }
@@ -234,6 +243,7 @@ class ArchiveView extends Panel {
 
     void importFiles() {
         c.pick(true, uris -> {
+            a.pushUndo();
             int at = insertPos(), n = 0;
             for (Uri u : uris) {
                 try {
@@ -259,31 +269,34 @@ class ArchiveView extends Panel {
         Entry e = sel.iterator().next();
         Ui.prompt(c, L.t("rename"), e.name, s -> {
             if (s.trim().isEmpty()) return;
+            a.pushUndo();
             e.name = a.kind == Archive.WAD ? wadName(s.trim()) : s.trim();
             e.type = -1; e.sniffed = false; sel.clear(); touch();
         });
     }
 
     void delete() {
-        Ui.confirm(c, L.f("delete_n", sel.size()), () -> { a.entries.removeAll(sel); sel.clear(); touch(); });
+        Ui.confirm(c, L.f("delete_n", sel.size()), () -> { a.pushUndo(); a.entries.removeAll(sel); sel.clear(); touch(); });
     }
 
     void copy(boolean cut) {
         clip.clear();
         for (Entry e : selected()) { Entry k = e.copy(); k.data = e.data(); k.src = null; k.zipName = null; clip.add(k); }
-        if (cut) { a.entries.removeAll(sel); a.modified = true; }
+        if (cut) { a.pushUndo(); a.entries.removeAll(sel); a.modified = true; }
         sel.clear(); refresh();
         Ui.toast(L.f("copied", clip.size()));
     }
 
     void paste() {
         if (clip.isEmpty()) { Ui.toast(L.t("clip_empty")); return; }
+        a.pushUndo();
         int at = insertPos();
         for (Entry e : clip) { Entry k = e.copy(); if (a.kind == Archive.ZIP) k.dir = cur; k.type = -1; a.entries.add(Math.min(at++, a.entries.size()), k); }
         touch();
     }
 
     void duplicate() {
+        a.pushUndo();
         ArrayList<Entry> l = selected();
         for (int i = l.size() - 1; i >= 0; i--) { Entry e = l.get(i); a.entries.add(a.entries.indexOf(e) + 1, e.copy()); }
         sel.clear(); touch();
@@ -291,6 +304,7 @@ class ArchiveView extends Panel {
 
     void move(boolean up) {
         if (filter != 0 || search.getText().length() > 0) { Ui.toast(L.t("move_hint")); return; }
+        a.pushUndo();
         ArrayList<Integer> ix = new ArrayList<>();
         for (Entry e : sel) ix.add(a.entries.indexOf(e));
         Collections.sort(ix);
@@ -324,20 +338,51 @@ class ArchiveView extends Panel {
         });
     }
 
+    /** Every save path goes through the duplicate policy: keep all copies, or keep one per path / lump name. */
     void doSave(File f, Runnable then) {
-        c.busy(L.t("saving"), () -> a.save(f), err -> {
+        List<Archive.DupGroup> g = a.duplicateGroups();
+        if (g.isEmpty()) { write(f, then); return; }
+        int pref = Prefs.i("dup_choice", 0);   // 0 ask, 1 keep, 2 remove
+        if (pref == 1) { write(f, then); return; }
+        if (pref == 2) { removeDups(false); write(f, then); return; }
+        CheckBox cb = new CheckBox(c);
+        cb.setText(L.t("remember_choice")); cb.setTextColor(Theme.text); cb.setChecked(false);
+        new AlertDialog.Builder(c).setTitle(L.t("dup_title")).setMessage(L.f("dup_msg", g.size())).setView(Ui.pad(cb))
+                .setPositiveButton(L.t("keep"), (d, w) -> { if (cb.isChecked()) Prefs.put("dup_choice", 1); write(f, then); })
+                .setNegativeButton(L.t("remove"), (d, w) -> { if (cb.isChecked()) Prefs.put("dup_choice", 2); removeDups(false); write(f, then); })
+                .setNeutralButton(L.t("cancel"), null).show();
+    }
+
+    void removeDups(boolean keepLast) {
+        a.pushUndo();
+        int n = a.removeDuplicates(keepLast, null);
+        sel.clear();
+        if (n > 0) Ui.toast(L.f("dup_removed", n));
+        refresh();
+    }
+
+    void write(File f, Runnable then) {
+        boolean bk = Prefs.b("backup_bk", true);
+        c.busy(L.t("saving"), () -> a.save(f, bk), err -> {
             if (err != null) Ui.toast(L.t("save_fail") + ": " + err.getMessage());
-            else { Ui.toast(L.t("saved")); if (then != null) then.run(); }
+            else { Ui.toast(a.lastBackup != null ? L.t("saved") + " · " + L.f("backup_saved", a.lastBackup.getName()) : L.t("saved")); if (then != null) then.run(); }
             refresh();
         });
     }
 
-    void archiveInfo() {
-        long total = 0;
-        for (Entry e : a.entries) total += e.size();
-        Ui.info(c, label(), (a.file != null ? a.file.getPath() + "\n" : "") + L.t("type") + ": " + (a.kind == Archive.WAD ? (a.iwad ? "IWAD" : "PWAD") : "PK3/ZIP")
-                + "\n" + L.t("entries") + ": " + a.entries.size() + "\n" + L.t("size") + ": " + Fmt.size(total) + "\n" + L.t("m_maps") + ": " + a.maps().length);
+    void undo() { if (a.undo()) { sel.clear(); refresh(); } else Ui.toast(L.t("nothing_undo")); }
+    void redo() { if (a.redo()) { sel.clear(); refresh(); } else Ui.toast(L.t("nothing_redo")); }
+
+    void dupMenu() {
+        List<Archive.DupGroup> g = a.duplicateGroups();
+        if (g.isEmpty()) { Ui.toast(L.t("dup_none")); return; }
+        Ui.choose(c, L.t("dup_title") + " (" + g.size() + ")", new String[]{L.t("show"), L.t("dup_remove_first"), L.t("dup_remove_last")}, i -> {
+            if (i == 0) ArchiveInfo.list(c, L.t("lumps_dup"), a, g);
+            else removeDups(i == 2);
+        });
     }
+
+    void archiveInfo() { ArchiveInfo.show(c, label(), a, null); }
 
     void mapList() {
         int[] m = a.maps();
@@ -357,12 +402,15 @@ class ArchiveView extends Panel {
         ArrayList<String> n = new ArrayList<>(); ArrayList<Runnable> r = new ArrayList<>();
         n.add(L.t("save")); r.add(this::save);
         n.add(L.t("save_as")); r.add(this::saveAs);
+        n.add(L.t("undo")); r.add(this::undo);
+        n.add(L.t("redo")); r.add(this::redo);
         n.add(L.t("import")); r.add(this::importFiles);
         n.add(L.t("new_entry")); r.add(this::newEntry);
         n.add(L.t("paste") + " (" + clip.size() + ")"); r.add(this::paste);
         if (a.kind == Archive.WAD) { n.add(L.t("m_maps")); r.add(this::mapList); n.add(L.t("textures")); r.add(() -> openNamed("TEXTURE1")); n.add(L.t("palette")); r.add(() -> openNamed("PLAYPAL")); }
-        if (a.kind == Archive.WAD) { n.add(L.t("toggle_iwad")); r.add(() -> { a.iwad = !a.iwad; touch(); }); }
+        if (a.kind == Archive.WAD) { n.add(L.t("toggle_iwad")); r.add(() -> { a.pushUndo(); a.iwad = !a.iwad; touch(); }); }
         n.add(L.t("test_wad")); r.add(() -> Plugins.testWad(a));
+        n.add(L.t("dup_menu")); r.add(this::dupMenu);
         n.add(L.t("info")); r.add(this::archiveInfo);
         n.add(L.t("close")); r.add(() -> c.closeTab(this));
         Ui.menu(c, v, n.toArray(new String[0]), r.toArray(new Runnable[0]));

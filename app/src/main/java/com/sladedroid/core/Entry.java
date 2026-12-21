@@ -1,15 +1,16 @@
 package com.sladedroid.core;
 
 import java.io.*;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /** One lump / file inside an archive. Data is loaded lazily from the source file. */
 public class Entry {
     public String name;
     public String dir = "";          // ZIP/PK3 folder prefix, "" or "a/b/"
     public byte[] data = new byte[0]; // in-memory data (null = lazy)
-    public File src; public long off; public int len; public String zipName; // lazy source
+    public File src; public long off; public int len; // lazy source (WAD lump: off/len)
+    public String zipName;           // non-null = lazy source is a ZIP record (see zoff/zmethod/zcsize/zcrc)
+    public long zoff, zcsize, zcrc;  // ZIP local-header offset, compressed size, CRC-32
+    public int zmethod;              // ZIP compression method (0 stored, 8 deflate)
     public File backing;             // standalone file opened from the explorer
     public int type = -1;            // cached Types id (-1 = not computed)
     public boolean dirty, sniffed;
@@ -41,14 +42,7 @@ public class Entry {
         if (data != null) { o.write(data); return; }
         byte[] buf = new byte[65536];
         if (zipName != null) {
-            try (ZipFile z = new ZipFile(src)) {
-                ZipEntry ze = z.getEntry(zipName);
-                if (ze == null) return;
-                try (InputStream in = z.getInputStream(ze)) {
-                    int n;
-                    while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
-                }
-            }
+            Zip.extract(src, zoff, zmethod, zcsize, o);
         } else {
             try (RandomAccessFile r = new RandomAccessFile(src, "r")) {
                 r.seek(off);
@@ -67,6 +61,7 @@ public class Entry {
     public Entry copy() {
         Entry e = new Entry(name);
         e.dir = dir; e.data = data; e.src = src; e.off = off; e.len = len; e.zipName = zipName;
+        e.zoff = zoff; e.zcsize = zcsize; e.zcrc = zcrc; e.zmethod = zmethod;
         e.dirty = true; e.type = type;
         return e;
     }

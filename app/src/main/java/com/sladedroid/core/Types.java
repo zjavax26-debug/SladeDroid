@@ -7,7 +7,7 @@ public final class Types {
     private Types() {}
     public static final int UNKNOWN = 0, MARKER = 1, TEXT = 2, PALETTE = 3, COLORMAP = 4, PNAMES = 5, TEXTURES = 6,
             ENDOOM = 7, DEMO = 8, GFX = 9, FLAT = 10, IMAGE = 11, SOUND = 12, WAV = 13, AUDIO = 14, MUS = 15,
-            MIDI = 16, MAPHEAD = 17, MAPLUMP = 18, BEHAVIOR = 19, ARCHIVE = 20, GENMIDI = 21, FOLDER = 22, COUNT = 23;
+            MIDI = 16, MAPHEAD = 17, MAPLUMP = 18, BEHAVIOR = 19, ARCHIVE = 20, GENMIDI = 21, FOLDER = 22, VIDEO = 23, COUNT = 24;
 
     static final HashSet<String> TXT = new HashSet<>(Arrays.asList("DECORATE", "ZSCRIPT", "MAPINFO", "ZMAPINFO",
             "UMAPINFO", "EMAPINFO", "SNDINFO", "SNDSEQ", "GAMEINFO", "KEYCONF", "LOADACS", "LANGUAGE", "ANIMDEFS",
@@ -55,6 +55,7 @@ public final class Types {
             case "PNG": case "JPG": case "JPEG": case "GIF": case "BMP": case "WEBP": return IMAGE;
             case "WAV": return WAV;
             case "OGG": case "MP3": case "FLAC": case "OPUS": return AUDIO;
+            case "MP4": case "M4V": case "MKV": case "WEBM": case "3GP": case "MOV": case "AVI": return VIDEO;
             case "MID": case "MIDI": return MIDI;
             case "MUS": return MUS;
             case "WAD": case "PK3": case "PK7": case "ZIP": case "IPK3": case "PKE": return ARCHIVE;
@@ -81,6 +82,9 @@ public final class Types {
             if (a == 'f' && b == 'L' && c == 'a' && e == 'C') return AUDIO;
             if (a == 'I' && b == 'D' && c == '3') return AUDIO;
             if (a == 'R' && b == 'I' && c == 'F' && e == 'F' && n >= 12 && d[8] == 'W' && d[9] == 'A' && d[10] == 'V' && d[11] == 'E') return WAV;
+            if (a == 0x1A && b == 0x45 && c == 0xDF && e == 0xA3) return VIDEO;                       // Matroska / WebM
+            if (n >= 12 && d[4] == 'f' && d[5] == 't' && d[6] == 'y' && d[7] == 'p') return VIDEO;       // MP4 / MOV / 3GP
+            if (a == 'R' && b == 'I' && c == 'F' && e == 'F' && n >= 12 && d[8] == 'A' && d[9] == 'V' && d[10] == 'I') return VIDEO;
             if (a == 'P' && b == 'K' && c == 3 && e == 4) return ARCHIVE;
             if ((a == 'I' || a == 'P') && b == 'W' && c == 'A' && e == 'D') return ARCHIVE;
         }

@@ -176,6 +176,7 @@ class MapPanel extends Panel implements MapCanvas.Listener {
 
     void save() {
         if (!m.editable()) { Ui.toast(L.t("readonly")); return; }
+        a.pushUndo();
         m.save(a, head);
         changed = false;
         Ui.toast(L.t("map_saved"));
@@ -183,6 +184,7 @@ class MapPanel extends Panel implements MapCanvas.Listener {
     }
 
     void clearNodes() {
+        a.pushUndo();
         int end = a.mapEnd(head);
         for (int i = head + 1; i < end; i++) {
             String n = a.entries.get(i).name.toUpperCase(Locale.ROOT);

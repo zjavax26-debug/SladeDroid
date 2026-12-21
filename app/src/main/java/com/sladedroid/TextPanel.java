@@ -11,11 +11,15 @@ import com.sladedroid.core.*;
 import java.nio.charset.Charset;
 
 class TextPanel extends EntryPanel {
-    final LinearLayout root; final EditText et; boolean dirty, wrap = true;
+    final LinearLayout root; final EditText et; boolean dirty, wrap = true, syntax = true;
+    final int hlMode; int hlVer;
+    final android.os.Handler hh = new android.os.Handler(android.os.Looper.getMainLooper());
+    final Runnable hlRun = this::highlight;
     final Charset cs;
 
     TextPanel(Archive a, Entry en) {
         super(a, en);
+        hlMode = Hl.mode(en.name);
         cs = Charset.forName(a != null && a.kind == Archive.WAD ? "ISO-8859-1" : "UTF-8");
         MainActivity c = MainActivity.I;
         root = new LinearLayout(c); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Theme.bg);
@@ -29,10 +33,28 @@ class TextPanel extends EntryPanel {
         et.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int x, int y, int z) {}
             public void onTextChanged(CharSequence s, int x, int y, int z) {}
-            public void afterTextChanged(Editable s) { dirty = true; }
+            public void afterTextChanged(Editable s) { dirty = true; schedule(); }
         });
         root.addView(et, new LinearLayout.LayoutParams(Ui.MP, 0, 1));
         dirty = false;
+        schedule();
+    }
+
+    void schedule() {
+        if (hlMode == Hl.NONE || !syntax) return;
+        hh.removeCallbacks(hlRun);
+        hh.postDelayed(hlRun, 450);
+    }
+
+    /** Colour runs are computed off the UI thread on a snapshot, then applied only if the text did not change meanwhile. */
+    void highlight() {
+        final String snap = et.getText().toString();
+        if (snap.length() > 300_000) return;
+        final int ver = ++hlVer;
+        new Thread(() -> {
+            final int[] runs = Hl.scan(snap, hlMode);
+            hh.post(() -> { if (ver == hlVer && syntax && et.getText().length() == snap.length()) Hl.apply(et.getText(), runs); });
+        }).start();
     }
 
     View view() { return root; }
@@ -52,9 +74,10 @@ class TextPanel extends EntryPanel {
     }
 
     void menu(View v) {
-        Ui.menu(MainActivity.I, v, new String[]{L.t("find"), L.t("wrap"), L.t("export"), L.t("view_hex")}, new Runnable[]{
+        Ui.menu(MainActivity.I, v, new String[]{L.t("find"), L.t("wrap"), (syntax ? "☑ " : "☐ ") + L.t("syntax"), L.t("export"), L.t("view_hex")}, new Runnable[]{
                 this::find,
                 () -> { wrap = !wrap; et.setHorizontallyScrolling(!wrap); },
+                () -> { syntax = !syntax; if (syntax) highlight(); else { hlVer++; Hl.clear(et.getText()); } },
                 () -> export(e.name + ".txt", et.getText().toString().getBytes(cs)),
                 () -> MainActivity.I.openHex(a, e)});
     }

@@ -8,6 +8,7 @@ abstract class Panel {
     abstract View view();
     String label() { return title; }
     void onShow() {}
+    void onHide() {}
     boolean back() { return false; }
     boolean dirty() { return false; }
     void close() {}
