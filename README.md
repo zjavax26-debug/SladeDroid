@@ -50,6 +50,15 @@ texturas TEXTURE1/2 + PNAMES (render real, exportar como TEXTURES de ZDoom) · *
 **mapas** Doom/Hexen (editar) y UDMF (solo ver): zoom/pan, vértices/líneas/cosas, mover con rejilla, propiedades y flags, añadir/borrar/duplicar cosas,
 invertir y dividir líneas, deshacer, guardar al WAD.
 
+## Barras de botones, filtro y búsqueda (1.2)
+- **Ajustes ▸ Botones / Barra de herramientas**: elige la barra (explorador, archivos o editor de texto), arrastra ≡ para ordenar, marca/desmarca para mostrar u ocultar.
+  Si desactivas todos los botones de una barra, la barra desaparece. *Reiniciar* restaura los valores por defecto.
+- **Explorador**: barra inferior (lupa · vista · + · refrescar · recientes · seleccionar todo). La lupa abre el **filtro**: ≡ cambia el modo
+  (Contiene / Prefijo / Sufijo / Palabras / Regex) y **enter, mantenido, abre "Buscar recursivamente"** (también con pulsación larga en la lupa y desde ⋮).
+- **Buscar recursivamente**: nombres, contenido de archivos de texto, nombres de lumps/entradas **dentro de WAD, PK3 y ZIP**, con filtros de tipo, tamaño y fecha.
+  Los resultados abren su propia pestaña; tocar un lump encontrado abre el WAD y el lump (los mapas se abren en el editor de mapas).
+- **Editor de texto**: números de línea, *Ir a la línea*, posición del cursor y su propia barra inferior. Se activan/desactivan en Ajustes o en el menú ⋮.
+
 ## Lo que NO hace todavía (para ser claros)
 Esto es un SLADE "esencial", no una copia 1:1 de todas sus funciones. Faltan: editor de mapas completo (dibujar sectores/líneas, modo 3D, texturas por lado),
 editor de texturas (aquí solo visor/exportación), compilador de ACS (solo resaltado), editor especializado de DEHACKED (solo resaltado), edición de ENDOOM.
@@ -59,7 +68,7 @@ Algunas se cubren con plugins (ver `PLUGINS.md`): nodos (ZDBSP/ZenNode), FluidSy
 ## Verificación (sin Android Studio)
 - `sh core-tests/run.sh` — pruebas del núcleo en la JVM: formatos, **ZIP con duplicados** (con tu archivo real en `core-tests/fixtures/duplicate.zip`),
   descriptores de datos, directorio dañado/truncado, datos antepuestos, Zip64 (70 000 entradas), PNG `grAb`, modos Auto/HUD, reemplazo de colores,
-  ENDOOM, duplicados en WAD (lumps de mapa por mapa), deshacer/rehacer y guardado con `.bk`. Los ZIP generados también se validaron con `unzip -t` y `zipfile` de Python.
+  ENDOOM, duplicados en WAD (lumps de mapa por mapa), deshacer/rehacer, guardado con `.bk` y la **búsqueda recursiva** (nombre/contenido/dentro de WAD y PK3, filtros, orden de botones). Los ZIP generados también se validaron con `unzip -t` y `zipfile` de Python.
 - `sh tools/check-android.sh` — compila **toda** la app contra los stubs de la API 34 (`android.jar`) y prueba el resaltador. Detecta errores de
   sintaxis/API, pero **no ejecuta** la interfaz: conviene probarla en un dispositivo.
 
@@ -68,6 +77,6 @@ Algunas se cubren con plugins (ver `PLUGINS.md`): nodos (ZDBSP/ZenNode), FluidSy
 app/src/main/java/com/sladedroid/core/   núcleo puro Java (probado en JVM): Archive, Entry, Zip, Png, SpriteTools, Endoom, Types, Gfx, Snd, Mus, MapData, TextureX
 app/src/main/java/com/sladedroid/        interfaz: MainActivity (pestañas+panel), ExplorerView, ArchiveView, visores *Panel (GfxPanel+OffsetView, SpritePanel, EndoomPanel, VideoPanel…), Plugins, ShareProvider
 plugin-sample/                           plugin APK de ejemplo (SHA-256)
-core-tests/                              pruebas del núcleo (CoreTest, ZipTest, SpriteTest, fixtures/) y ui/HlTest
+core-tests/                              pruebas del núcleo (CoreTest, ZipTest, SpriteTest, FindTest, fixtures/) y ui/HlTest
 tools/check-android.sh                   comprobación de compilación contra android.jar
 ```

@@ -25,9 +25,9 @@ class ArchiveView extends Panel {
     static final String[] FILTERS = {"f_all", "f_maps", "f_gfx", "f_flats", "f_snd", "f_mus", "f_txt", "f_spr"};
     String cur = ""; int filter = 0;
     final LinearLayout root, selBar; final HorizontalScrollView selScroll;
-    final ListView list; final EditText search; final TextView filterBtn, status;
+    final ListView list; final EditText search; final TextView status;
     final BaseAdapter ad;
-    final TextView undoBtn;
+    Toolbar.Bar tbar; int seenRev;
     final IdentityHashMap<Entry, Boolean> dups = new IdentityHashMap<>();
     final AtomicBoolean cancel = new AtomicBoolean();
 
@@ -44,10 +44,6 @@ class ArchiveView extends Panel {
             public void afterTextChanged(Editable s) { refresh(); }
         });
         hdr.addView(search, new LinearLayout.LayoutParams(0, Ui.dp(46), 1));
-        undoBtn = Ui.btn(c, "↶", v -> undo()); undoBtn.setTextColor(Theme.text); undoBtn.setTextSize(18); undoBtn.setVisibility(View.GONE);
-        hdr.addView(undoBtn);
-        filterBtn = Ui.btn(c, L.t(FILTERS[0]) + " ▾", v -> chooseFilter());
-        hdr.addView(filterBtn);
         TextView more = Ui.ibtn(c, "⋮", v -> menu(v)); more.setTextColor(Theme.text);
         hdr.addView(more);
         root.addView(hdr);
@@ -68,6 +64,7 @@ class ArchiveView extends Panel {
         selScroll = new HorizontalScrollView(c); selScroll.setBackgroundColor(Theme.bar); selScroll.setHorizontalScrollBarEnabled(false);
         selBar = new LinearLayout(c); selScroll.addView(selBar);
         root.addView(selScroll);
+        buildToolbar();
         refresh();
         new Thread(() -> {
             a.sniffAll(cancel);
@@ -103,7 +100,7 @@ class ArchiveView extends Panel {
         String n = a.file != null ? a.file.getName() : L.t(a.kind == Archive.WAD ? "new_wad" : "new_pk3");
         return a.modified ? n + " •" : n;
     }
-    void onShow() { refresh(); }
+    void onShow() { if (seenRev != Toolbar.rev) buildToolbar(); refresh(); }
     boolean dirty() { return a.modified; }
     void close() { cancel.set(true); }
 
@@ -140,7 +137,6 @@ class ArchiveView extends Panel {
         shown.clear(); idx.clear();
         dups.clear();
         for (Archive.DupGroup g : a.duplicateGroups()) for (Entry d : g.entries) dups.put(d, Boolean.TRUE);
-        undoBtn.setVisibility(a.canUndo() ? View.VISIBLE : View.GONE);
         String q = search.getText().toString().trim().toUpperCase(Locale.ROOT);
         boolean wad = a.kind == Archive.WAD;
         HashSet<Integer> ms = new HashSet<>();
@@ -170,11 +166,48 @@ class ArchiveView extends Panel {
         }
         ad.notifyDataSetChanged();
         status.setText((a.kind == Archive.WAD ? (a.iwad ? "IWAD" : "PWAD") : "PK3/ZIP") + " · " + a.entries.size() + " " + L.t("entries")
-                + (tree && !cur.isEmpty() ? " · /" + cur : ""));
-        filterBtn.setText(L.t(FILTERS[filter]) + " ▾");
+                + (tree && !cur.isEmpty() ? " · /" + cur : "") + (filter != 0 ? " · " + L.t(FILTERS[filter]) : ""));
+        updTools();
         buildSelBar();
         c.refreshTabs();
     }
+
+    // ------------------------------------------------------------ bottom toolbar
+    void buildToolbar() {
+        if (tbar != null) root.removeView(tbar.view);
+        HashMap<String, Toolbar.Tool> t = new HashMap<>();
+        t.put("filter", new Toolbar.Tool(Icons.FILTER, v -> chooseFilter(), v -> { filter = 0; refresh(); }));
+        t.put("add", new Toolbar.Tool(Icons.PLUS, v -> newEntry()));
+        t.put("import", new Toolbar.Tool(Icons.IMPORT, v -> importFiles()));
+        t.put("save", new Toolbar.Tool(Icons.SAVE, v -> save()));
+        t.put("undo", new Toolbar.Tool(Icons.UNDO, v -> undo()));
+        t.put("redo", new Toolbar.Tool(Icons.REDO, v -> redo()));
+        t.put("select_all", new Toolbar.Tool(Icons.SELECT, v -> selectAll()));
+        t.put("info", new Toolbar.Tool(Icons.INFO, v -> archiveInfo()));
+        tbar = Toolbar.build(c, "archive", t);
+        seenRev = Toolbar.rev;
+        root.addView(tbar.view);
+        tbar.show(sel.isEmpty());
+        updTools();
+    }
+
+    /** Dim undo / redo when there is nothing to do; tint the filter button while a filter is active. */
+    void updTools() {
+        if (tbar == null) return;
+        IconView u = tbar.icons.get("undo"), r = tbar.icons.get("redo"), f = tbar.icons.get("filter");
+        if (u != null) u.setEnabled(a.canUndo());
+        if (r != null) r.setEnabled(a.canRedo());
+        if (f != null) f.setColor(filter != 0 ? Theme.accent : Theme.barText);
+    }
+
+    void selectAll() {
+        int n = 0;
+        for (Entry e : shown) if (e.type != Types.FOLDER && sel.contains(e)) n++;
+        if (n > 0 && n == countFiles()) sel.clear(); else for (Entry e : shown) if (e.type != Types.FOLDER) sel.add(e);
+        ad.notifyDataSetChanged(); buildSelBar();
+    }
+
+    int countFiles() { int n = 0; for (Entry e : shown) if (e.type != Types.FOLDER) n++; return n; }
 
     void chooseFilter() {
         String[] n = new String[FILTERS.length];
@@ -204,6 +237,7 @@ class ArchiveView extends Panel {
     void buildSelBar() {
         selBar.removeAllViews();
         selScroll.setVisibility(sel.isEmpty() ? View.GONE : View.VISIBLE);
+        if (tbar != null) tbar.show(sel.isEmpty());
         if (sel.isEmpty()) return;
         TextView n = Ui.tv(c, sel.size() + "", 15, Theme.barText); n.setPadding(Ui.dp(14), 0, Ui.dp(6), 0); n.setGravity(Gravity.CENTER_VERTICAL);
         selBar.addView(n, new LinearLayout.LayoutParams(-2, Ui.dp(46)));

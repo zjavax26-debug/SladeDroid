@@ -272,17 +272,30 @@ public class MainActivity extends Activity {
 
     void openHexFile(File f) { if (f.length() > 48L * 1024 * 1024) { Ui.toast(L.t("too_big")); return; } openHex(null, Entry.ofFile(f)); }
 
-    void openArchive(File f) {
+    void openArchive(File f) { openArchive(f, null); }
+
+    /** Opens an archive (or reuses its tab) and then runs `then` with the archive tab, e.g. to jump to a search hit. */
+    void openArchive(File f, Ui.Cb<ArchiveView> then) {
         for (int i = 0; i < tabs.size(); i++) {
             Panel p = tabs.get(i);
-            if (p instanceof ArchiveView && f.equals(((ArchiveView) p).a.file)) { select(i); return; }
+            if (p instanceof ArchiveView && f.equals(((ArchiveView) p).a.file)) { select(i); if (then != null) then.run((ArchiveView) p); return; }
         }
         final Archive[] r = new Archive[1];
         busy(L.t("opening"), () -> r[0] = Archive.open(f), err -> {
             if (err != null) Ui.toast(L.t("open_fail") + ": " + err.getMessage());
-            else { addTab(new ArchiveView(r[0])); if (r[0].recovered > 0) Ui.info(this, f.getName(), L.f("recovered_msg", r[0].recovered)); }
+            else {
+                ArchiveView av = new ArchiveView(r[0]);
+                addTab(av);
+                if (r[0].recovered > 0) Ui.info(this, f.getName(), L.f("recovered_msg", r[0].recovered));
+                if (then != null) then.run(av);
+            }
         });
     }
+
+    void openSearch(File base, Find.Query q) { addTab(new SearchPanel(base, q)); }
+
+    /** The user saved a new button layout: the visible tab rebuilds its bar now, the others when they are shown. */
+    void toolbarsChanged() { if (cur >= 0 && cur < tabs.size()) tabs.get(cur).onShow(); }
 
     void newArchive(int kind, File dir) {
         Archive a = new Archive(kind);
@@ -485,7 +498,8 @@ public class MainActivity extends Activity {
         String[] it = {L.t("theme") + ": " + Theme.NAMES[Prefs.i("theme", 0)], L.t("language") + ": " + langs[lg.equals("en") ? 1 : lg.equals("es") ? 2 : 0],
                 L.t("base_res") + ": " + (Prefs.s("base", "").isEmpty() ? "-" : new File(Prefs.s("base", "")).getName()), L.t("hidden") + ": " + (Prefs.b("hidden", false) ? "ON" : "OFF"),
                 L.t("backup_bk") + ": " + (Prefs.b("backup_bk", true) ? "ON" : "OFF"),
-                L.t("dup_pref") + ": " + new String[]{L.t("dup_choice_ask"), L.t("dup_choice_keep"), L.t("dup_choice_remove")}[Prefs.i("dup_choice", 0)]};
+                L.t("dup_pref") + ": " + new String[]{L.t("dup_choice_ask"), L.t("dup_choice_keep"), L.t("dup_choice_remove")}[Prefs.i("dup_choice", 0)], L.t("buttons") + " / " + L.t("toolbar"),
+                L.t("line_numbers") + ": " + (Prefs.b("linenums", true) ? "ON" : "OFF")};
         Ui.choose(this, L.t("settings"), it, i -> {
             switch (i) {
                 case 0: Ui.choose(this, L.t("theme"), Theme.NAMES, k -> { Prefs.put("theme", k); restart(); }); break;
@@ -493,13 +507,15 @@ public class MainActivity extends Activity {
                 case 2: Ui.prompt(this, L.t("base_res"), Prefs.s("base", ""), s -> { Prefs.put("base", s.trim()); Ui.toast(L.t("base_hint")); }); break;
                 case 3: Prefs.put("hidden", !Prefs.b("hidden", false)); break;
                 case 4: Prefs.put("backup_bk", !Prefs.b("backup_bk", true)); break;
-                default: Prefs.put("dup_choice", (Prefs.i("dup_choice", 0) + 1) % 3); break;
+                case 5: Prefs.put("dup_choice", (Prefs.i("dup_choice", 0) + 1) % 3); break;
+                case 6: ButtonsDialog.menu(this); break;
+                default: Prefs.put("linenums", !Prefs.b("linenums", true)); break;
             }
         });
     }
 
     void about() {
-        Ui.info(this, "SladeDroid 1.1", L.t("about_text"));
+        Ui.info(this, "SladeDroid 1.2", L.t("about_text"));
     }
 
     void restart() {

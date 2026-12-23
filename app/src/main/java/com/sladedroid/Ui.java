@@ -121,4 +121,41 @@ final class Ui {
                     cb.done(r, f);
                 }).setNegativeButton(L.t("cancel"), null).show();
     }
+
+    // ------------------------------------------------------------ icon buttons, radio menus, keyboard (toolbar support)
+    static IconView icon(Context c, int id, int color, String desc, View.OnClickListener l) {
+        IconView v = new IconView(c, id, color);
+        v.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
+        v.setBackground(ripple(0)); v.setOnClickListener(l); v.setContentDescription(desc);
+        return v;
+    }
+
+    /** Popup menu with radio marks (like MiXplorer's filter-mode menu). */
+    static void radioMenu(Context c, View anchor, String[] names, int checked, Cb<Integer> cb) {
+        PopupMenu pm = new PopupMenu(c, anchor);
+        for (int i = 0; i < names.length; i++) pm.getMenu().add(0, i, i, names[i]).setCheckable(true);
+        pm.getMenu().setGroupCheckable(0, true, true);
+        if (checked >= 0 && checked < names.length) pm.getMenu().getItem(checked).setChecked(true);
+        pm.setOnMenuItemClickListener(it -> { cb.run(it.getItemId()); return true; });
+        pm.show();
+    }
+
+    /** Dialog title with a close (X) button on the right. */
+    static LinearLayout titleBar(Context c, String title, View.OnClickListener close) {
+        LinearLayout b = new LinearLayout(c);
+        b.setGravity(Gravity.CENTER_VERTICAL); b.setPadding(dp(24), dp(10), dp(8), dp(4));
+        TextView t = tv(c, title, 20, Theme.text);
+        t.setSingleLine(true); t.setEllipsize(TextUtils.TruncateAt.END);
+        b.addView(t, new LinearLayout.LayoutParams(0, WC, 1));
+        b.addView(icon(c, Icons.CLOSE, Theme.sub, L.t("close"), close));
+        return b;
+    }
+
+    static void showKeyboard(View v) {
+        v.requestFocus();
+        ((android.view.inputmethod.InputMethodManager) v.getContext().getSystemService(Context.INPUT_METHOD_SERVICE)).showSoftInput(v, 0);
+    }
+    static void hideKeyboard(View v) {
+        ((android.view.inputmethod.InputMethodManager) v.getContext().getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(v.getWindowToken(), 0);
+    }
 }

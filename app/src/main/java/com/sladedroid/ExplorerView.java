@@ -9,6 +9,7 @@ import java.io.*;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import com.sladedroid.core.Archive;
+import com.sladedroid.core.Find;
 
 /** File explorer tab (Mix-Silver style): breadcrumbs, typed icons, multi-select with action bar, copy/cut/paste. */
 class ExplorerView extends Panel {
@@ -20,8 +21,8 @@ class ExplorerView extends Panel {
     final MainActivity c = MainActivity.I;
     final LinearLayout root, crumbs, selBar, pasteBar;
     final HorizontalScrollView crumbScroll, selScroll;
-    final ListView list; final GridView grid; final TextView empty, pasteTv, status, gridBtn;
-    final EditText search;
+    final ListView list; final GridView grid; final TextView empty, pasteTv, status;
+    FilterBar fbar; Toolbar.Bar tbar; int seenRev, qMode;
     final BaseAdapter ad;
     final HashMap<String, Integer> counts = new HashMap<>();
     int sort = Prefs.i("sort", 0), viewMode = Prefs.i("view", 0); boolean hidden = Prefs.b("hidden", false), desc = Prefs.b("sort_desc", false);
@@ -37,21 +38,9 @@ class ExplorerView extends Panel {
         crumbScroll = new HorizontalScrollView(c); crumbScroll.setHorizontalScrollBarEnabled(false);
         crumbs = new LinearLayout(c); crumbs.setGravity(Gravity.CENTER_VERTICAL); crumbScroll.addView(crumbs);
         top.addView(crumbScroll, new LinearLayout.LayoutParams(0, Ui.dp(44), 1));
-        TextView sb = Ui.ibtn(c, "🔍", v -> toggleSearch()); sb.setTextColor(Theme.text);
-        gridBtn = Ui.ibtn(c, viewMode == 1 ? "☰" : "▦", v -> { viewMode = 1 - viewMode; Prefs.put("view", viewMode); applyView(); });
-        gridBtn.setTextColor(Theme.text);
-        TextView plus = Ui.ibtn(c, "＋", v -> newMenu(v)); plus.setTextColor(Theme.accent);
         TextView more = Ui.ibtn(c, "⋮", v -> menu(v)); more.setTextColor(Theme.text);
-        top.addView(sb); top.addView(gridBtn); top.addView(plus); top.addView(more);
+        top.addView(more);
         root.addView(top);
-        search = new EditText(c); search.setSingleLine(true); search.setHint(L.t("search")); search.setTextColor(Theme.text); search.setHintTextColor(Theme.sub);
-        search.setBackgroundColor(Theme.surface); search.setPadding(Ui.dp(14), Ui.dp(6), Ui.dp(14), Ui.dp(6)); search.setVisibility(View.GONE);
-        search.addTextChangedListener(new android.text.TextWatcher() {
-            public void beforeTextChanged(CharSequence a1, int b1, int c1, int d1) {}
-            public void onTextChanged(CharSequence a1, int b1, int c1, int d1) {}
-            public void afterTextChanged(android.text.Editable e1) { query = e1.toString().trim().toLowerCase(Locale.ROOT); reload(); }
-        });
-        root.addView(search);
         list = new ListView(c);
         list.setDivider(new android.graphics.drawable.ColorDrawable(Theme.line)); list.setDividerHeight(1);
         ad = new BaseAdapter() {
@@ -90,8 +79,86 @@ class ExplorerView extends Panel {
         selScroll = new HorizontalScrollView(c); selScroll.setBackgroundColor(Theme.bar); selScroll.setHorizontalScrollBarEnabled(false);
         selBar = new LinearLayout(c); selScroll.addView(selBar);
         root.addView(selScroll);
+        fbar = new FilterBar(c, new FilterBar.Listener() {
+            public void change(int mode, String text) { qMode = mode; query = text; reload(); }
+            public void recursive(int mode, String text) { FindDialog.show(c, dir, mode, text); }
+            public void close() { closeFilter(); }
+        });
+        root.addView(fbar.view);
+        buildToolbar();
         applyView();
         go(start);
+    }
+
+    // ------------------------------------------------------------ bottom toolbar + filter bar
+    void buildToolbar() {
+        if (tbar != null) root.removeView(tbar.view);
+        HashMap<String, Toolbar.Tool> t = new HashMap<>();
+        t.put("search", new Toolbar.Tool(Icons.SEARCH, v -> toggleSearch(), v -> FindDialog.show(c, dir, qMode, query)));
+        t.put("view", new Toolbar.Tool(viewMode == 1 ? Icons.LIST : Icons.GRID, v -> { viewMode = 1 - viewMode; Prefs.put("view", viewMode); applyView(); }));
+        t.put("add", new Toolbar.Tool(Icons.PLUS, v -> newMenu(v)));
+        t.put("refresh", new Toolbar.Tool(Icons.REFRESH, v -> reload()));
+        t.put("recent", new Toolbar.Tool(Icons.HISTORY, v -> recentMenu(v)));
+        t.put("select_all", new Toolbar.Tool(Icons.SELECT, v -> selectAll()));
+        t.put("sort", new Toolbar.Tool(Icons.SORT, v -> sortMenu(v)));
+        t.put("hidden", new Toolbar.Tool(Icons.EYE, v -> { hidden = !hidden; Prefs.put("hidden", hidden); reload(); Ui.toast(L.t("hidden") + ": " + (hidden ? "ON" : "OFF")); }));
+        t.put("rsearch", new Toolbar.Tool(Icons.TREE, v -> FindDialog.show(c, dir, qMode, query)));
+        t.put("home", new Toolbar.Tool(Icons.HOME, v -> go(MainActivity.root() != null && MainActivity.root().canRead() ? MainActivity.root() : c.getFilesDir())));
+        t.put("up", new Toolbar.Tool(Icons.UP, v -> { File p = dir.getParentFile(); if (p != null && p.canRead()) go(p); }));
+        tbar = Toolbar.build(c, "explorer", t);
+        seenRev = Toolbar.rev;
+        root.addView(tbar.view);
+        updBottom();
+    }
+
+    /** The toolbar is replaced by the filter bar while filtering, and by the selection bar while items are selected. */
+    void updBottom() {
+        if (tbar != null && fbar != null) tbar.show(sel.isEmpty() && !fbar.shown());
+    }
+
+    void toggleSearch() { if (fbar.shown()) closeFilter(); else { fbar.show(); updBottom(); } }
+
+    void closeFilter() {
+        fbar.hide();
+        if (!query.isEmpty()) { query = ""; reload(); }
+        updBottom();
+    }
+
+    void selectAll() {
+        if (!items.isEmpty() && sel.size() == items.size()) sel.clear(); else sel.addAll(items);
+        upd();
+    }
+
+    void sortMenu(View v) {
+        String[] sorts = {L.t("sort_name"), L.t("sort_date"), L.t("sort_size"), L.t("sort_type")};
+        PopupMenu pm = new PopupMenu(c, v);
+        for (int i = 0; i < sorts.length; i++) pm.getMenu().add(1, i, i, sorts[i]).setCheckable(true);
+        pm.getMenu().setGroupCheckable(1, true, true);
+        pm.getMenu().getItem(sort).setChecked(true);
+        pm.getMenu().add(2, 10, 10, L.t("sort_desc")).setCheckable(true).setChecked(desc);
+        pm.setOnMenuItemClickListener(it -> {
+            if (it.getItemId() == 10) { desc = !desc; Prefs.put("sort_desc", desc); } else { sort = it.getItemId(); Prefs.put("sort", sort); }
+            reload();
+            return true;
+        });
+        pm.show();
+    }
+
+    void recentMenu(View v) {
+        ArrayList<String> names = new ArrayList<>();
+        ArrayList<Runnable> acts = new ArrayList<>();
+        String sr = MainActivity.root() == null ? "" : MainActivity.root().getPath();
+        for (String x : Prefs.s("recent", "").split("\n")) {
+            File d = new File(x);
+            if (x.isEmpty() || !d.isDirectory()) continue;
+            String shown = !sr.isEmpty() && x.startsWith(sr) ? x.substring(sr.length()) : x;
+            names.add(shown.isEmpty() ? "/" : shown);
+            acts.add(() -> go(d));
+        }
+        if (names.isEmpty()) { Ui.toast(L.t("no_recent")); return; }
+        names.add("✕  " + L.t("clear_history"));
+        acts.add(() -> Prefs.put("recent", ""));
+        Ui.menu(c, v, names.toArray(new String[0]), acts.toArray(new Runnable[0]));
     }
 
     static String perms(File f) { return (f.canRead() ? "r" : "-") + (f.canWrite() ? "w" : "-") + (f.canExecute() ? "x" : "-"); }
@@ -152,12 +219,12 @@ class ExplorerView extends Panel {
 
     View view() { return root; }
 
-    void onShow() { reload(); }
+    void onShow() { if (seenRev != Toolbar.rev) buildToolbar(); reload(); }
 
     void go(File d) {
         if (d == null || !d.isDirectory()) return;
         dir = d; sel.clear(); counts.clear();
-        if (!query.isEmpty() || search.getVisibility() == View.VISIBLE) { query = ""; search.setText(""); search.setVisibility(View.GONE); }
+        if (!query.isEmpty() || (fbar != null && fbar.shown())) { query = ""; fbar.et.setText(""); fbar.hide(); }
         title = d.getName().isEmpty() ? "/" : d.getName();
         MainActivity.addRecent(d);
         reload();
@@ -167,9 +234,10 @@ class ExplorerView extends Panel {
     void reload() {
         items.clear(); counts.clear();
         File[] l = dir.listFiles();
+        Find.Name matcher = query.isEmpty() ? null : new Find.Name(qMode, query);
         if (l != null) for (File f : l) {
             String nm = f.getName();
-            if ((hidden || !nm.startsWith(".")) && (query.isEmpty() || nm.toLowerCase(Locale.ROOT).contains(query))) items.add(f);
+            if ((hidden || !nm.startsWith(".")) && (matcher == null || matcher.ok(nm))) items.add(f);
         }
         Collections.sort(items, (x, y) -> {
             if (x.isDirectory() != y.isDirectory()) return x.isDirectory() ? -1 : 1;
@@ -206,14 +274,7 @@ class ExplorerView extends Panel {
     void applyView() {
         list.setVisibility(viewMode == 0 ? View.VISIBLE : View.GONE);
         grid.setVisibility(viewMode == 1 ? View.VISIBLE : View.GONE);
-        gridBtn.setText(viewMode == 1 ? "☰" : "▦");
-    }
-
-    void toggleSearch() {
-        boolean show = search.getVisibility() != View.VISIBLE;
-        search.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show) { search.requestFocus(); ((android.view.inputmethod.InputMethodManager) c.getSystemService(android.content.Context.INPUT_METHOD_SERVICE)).showSoftInput(search, 0); }
-        else { search.setText(""); query = ""; reload(); }
+        if (tbar != null) tbar.setIcon("view", viewMode == 1 ? Icons.LIST : Icons.GRID);
     }
 
     void updStatus() {
@@ -234,6 +295,7 @@ class ExplorerView extends Panel {
         pasteBar.setVisibility(clip.isEmpty() ? View.GONE : View.VISIBLE);
         pasteTv.setText((cut ? "✂ " : "⎘ ") + clip.size());
         selScroll.setVisibility(sel.isEmpty() ? View.GONE : View.VISIBLE);
+        updBottom();
         selBar.removeAllViews();
         if (sel.isEmpty()) return;
         TextView n = Ui.tv(c, sel.size() + "", 15, Theme.barText); n.setPadding(Ui.dp(14), 0, Ui.dp(6), 0); n.setGravity(Gravity.CENTER_VERTICAL);
@@ -279,6 +341,7 @@ class ExplorerView extends Panel {
     }
 
     boolean back() {
+        if (fbar.shown()) { closeFilter(); return true; }
         if (!sel.isEmpty()) { sel.clear(); upd(); return true; }
         File p = dir.getParentFile();
         if (p != null && p.canRead()) { go(p); return true; }
@@ -339,7 +402,7 @@ class ExplorerView extends Panel {
 
     void menu(View v) {
         String[] sorts = {L.t("sort_name"), L.t("sort_date"), L.t("sort_size"), L.t("sort_type")};
-        Ui.menu(c, v, new String[]{L.t("new_folder"), L.t("new_file"), L.t("new_wad_here"), L.t("sort") + ": " + sorts[sort], (desc ? "☑ " : "☐ ") + L.t("sort_desc"), (hidden ? "☑ " : "☐ ") + L.t("hidden"), L.t(viewMode == 1 ? "view_list" : "view_grid"), L.t("select_all"), L.t("refresh")}, new Runnable[]{
+        Ui.menu(c, v, new String[]{L.t("new_folder"), L.t("new_file"), L.t("new_wad_here"), L.t("sort") + ": " + sorts[sort], (desc ? "☑ " : "☐ ") + L.t("sort_desc"), (hidden ? "☑ " : "☐ ") + L.t("hidden"), L.t(viewMode == 1 ? "view_list" : "view_grid"), L.t("select_all"), L.t("refresh"), L.t("find_rec"), L.t("buttons")}, new Runnable[]{
                 () -> Ui.prompt(c, L.t("new_folder"), "", s -> { if (!s.isEmpty()) new File(dir, s).mkdirs(); reload(); }),
                 () -> Ui.prompt(c, L.t("new_file"), "new.txt", s -> { try { if (!s.isEmpty()) new File(dir, s).createNewFile(); } catch (IOException x) { Ui.toast(L.t("failed")); } reload(); }),
                 () -> MainActivity.I.newArchive(Archive.WAD, dir),
@@ -348,6 +411,8 @@ class ExplorerView extends Panel {
                 () -> { hidden = !hidden; Prefs.put("hidden", hidden); reload(); },
                 () -> { viewMode = 1 - viewMode; Prefs.put("view", viewMode); applyView(); },
                 () -> { sel.addAll(items); upd(); },
-                this::reload});
+                this::reload,
+                () -> FindDialog.show(c, dir, qMode, query),
+                () -> ButtonsDialog.edit(c, "explorer", null)});
     }
 }
