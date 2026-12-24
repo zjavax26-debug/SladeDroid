@@ -158,4 +158,21 @@ final class Ui {
     static void hideKeyboard(View v) {
         ((android.view.inputmethod.InputMethodManager) v.getContext().getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(v.getWindowToken(), 0);
     }
+
+    /** Text of an open / save failure: core errors carry a code that is translated; anything else shows its own message. */
+    static String err(Exception x) {
+        if (x instanceof com.sladedroid.core.ArchiveError) {
+            com.sladedroid.core.ArchiveError e = (com.sladedroid.core.ArchiveError) x;
+            return L.t("err_" + e.code) + (e.detail.isEmpty() ? "" : "\n" + e.detail);
+        }
+        return String.valueOf(x.getMessage());
+    }
+
+    /** The one "unsaved changes" dialog of the whole app: Save / Don't save / Cancel. */
+    static void unsaved(Context c, String message, Runnable save, Runnable discard) {
+        new AlertDialog.Builder(c).setMessage(message)
+                .setPositiveButton(L.t("save"), (d, w) -> save.run())
+                .setNegativeButton(L.t("dont_save"), (d, w) -> discard.run())
+                .setNeutralButton(L.t("cancel"), null).show();
+    }
 }

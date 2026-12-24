@@ -6,7 +6,7 @@ import java.nio.file.*;
 import java.util.*;
 import javax.imageio.ImageIO;
 
-/** Sprite Offset features in the core: PNG grAb, Auto/HUD classification, colour replace, ENDOOM, dup policy, undo, .bk. */
+/** Sprite Offset features in the core: PNG grAb, Auto/HUD classification, colour replace, ENDOOM, dup policy, undo. */
 public class SpriteTest {
     static int fails = 0;
     static void check(boolean c, String m) { System.out.println((c ? "PASS " : "FAIL ") + m); if (!c) fails++; }
@@ -92,19 +92,18 @@ public class SpriteTest {
         u.pushUndo(); u.entries.clear();
         check(u.undo() && u.entries.size() == 2, "undo after new action");
 
-        // ---- save with backup + validation
+        // ---- save: atomic replace, no .bk files, undo cleared (see SaveTest for the failure cases)
         Archive s = new Archive(Archive.WAD);
         s.entries.add(new Entry("DATA", "v1".getBytes()));
-        File f = new File(dir, "b.wad"); f.delete(); for (File q : dir.listFiles()) if (q.getName().startsWith("b.wad.bk")) q.delete();
-        s.save(f, true);
-        check(s.lastBackup == null && f.exists(), "first save: nothing to back up");
-        s.entries.get(0).set("v2".getBytes()); s.save(f, true);
-        check(s.lastBackup != null && s.lastBackup.getName().equals("b.wad.bk") && new String(Archive.open(s.lastBackup).entries.get(0).data()).equals("v1"), "second save keeps the previous version as .bk");
-        s.entries.get(0).set("v3".getBytes()); s.save(f, true);
-        check(s.lastBackup.getName().equals("b.wad.bk1") && new File(dir, "b.wad.bk").exists(), "existing backups are never overwritten (numbered)");
+        File f = new File(dir, "b.wad"); f.delete();
+        for (File q : dir.listFiles()) if (q.getName().startsWith("b.wad.") || q.getName().startsWith(".b.wad.")) q.delete();   // leftovers of old test runs
+        s.save(f);
+        s.entries.get(0).set("v2".getBytes()); s.save(f);
+        s.entries.get(0).set("v3".getBytes()); s.pushUndo(); s.save(f);
+        boolean extra = false;
+        for (File q : dir.listFiles()) if (q.getName().startsWith("b.wad.") || (q.getName().startsWith(".b.wad.") )) extra = true;
         check(new String(Archive.open(f).entries.get(0).data()).equals("v3") && !s.canUndo(), "latest data installed; undo history cleared after save");
-        s.entries.get(0).set("v4".getBytes()); s.save(f, false);
-        check(s.lastBackup == null && new String(Archive.open(f).entries.get(0).data()).equals("v4"), "save without backup replaces the file");
+        check(!extra, "no .bk / temp files are left next to the saved file");
 
         System.out.println(fails == 0 ? "SPRITE TESTS PASSED" : fails + " SPRITE TESTS FAILED");
         System.exit(fails == 0 ? 0 : 1);

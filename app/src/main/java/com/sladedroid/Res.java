@@ -19,5 +19,8 @@ final class Res {
         if (e == null) { Archive b = base(); if (b != null) e = b.find(name); }
         return e == null ? null : e.data();
     }
+    /** A file was rewritten: a cached base archive that reads from it would use stale offsets. */
+    static void forget(File f) { if (base != null && basePath != null && basePath.equals(f.getPath())) { base = null; basePath = null; } }
+
     static byte[] playpal(Archive a) { return patch(a, "PLAYPAL"); }
 }

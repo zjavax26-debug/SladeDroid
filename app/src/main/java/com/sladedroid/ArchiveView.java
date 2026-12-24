@@ -104,14 +104,6 @@ class ArchiveView extends Panel {
     boolean dirty() { return a.modified; }
     void close() { cancel.set(true); }
 
-    void confirmClose(Runnable ok) {
-        if (!a.modified) { ok.run(); return; }
-        new AlertDialog.Builder(c).setMessage(L.t("unsaved_q"))
-                .setPositiveButton(L.t("save"), (d, w) -> { if (a.file == null) { saveAs(); } else doSave(a.file, ok); })
-                .setNegativeButton(L.t("discard"), (d, w) -> ok.run())
-                .setNeutralButton(L.t("cancel"), null).show();
-    }
-
     boolean back() {
         if (!sel.isEmpty()) { sel.clear(); refresh(); return true; }
         if (a.kind == Archive.ZIP && !cur.isEmpty()) { cur = parent(cur); refresh(); return true; }
@@ -360,48 +352,66 @@ class ArchiveView extends Panel {
     }
 
     // ------------------------------------------------------------ save
-    void save() { if (a.file == null) saveAs(); else doSave(a.file, null); }
+    // One path for everything (Save, Save as, "save before closing"): Archive.save() writes a temp file, verifies it and
+    // swaps it in atomically. No backup files, no prompts except "overwrite?" when Save As targets another existing file.
+    void save() {
+        if (a.file == null) { saveAs(null); return; }
+        if (!a.modified) { Ui.toast(L.t("no_changes")); return; }
+        write(a.file, null);
+    }
 
-    void saveAs() {
-        File def = a.file != null ? a.file : new File(MainActivity.root(), "SladeDroid/" + L.t(a.kind == Archive.WAD ? "new_wad" : "new_pk3").replace(' ', '_') + (a.kind == Archive.WAD ? ".wad" : ".pk3"));
+    /** For the "save changes?" dialogs: ok runs only after the archive really was written. */
+    void saveThen(Runnable ok) { if (a.file == null) saveAs(ok); else write(a.file, ok); }
+
+    void saveAs() { saveAs(null); }
+
+    void saveAs(Runnable then) {
+        String ext = a.kind == Archive.WAD ? ".wad" : ".pk3";
+        File def = a.file != null ? a.file : new File(MainActivity.root(), "SladeDroid/" + L.t(a.kind == Archive.WAD ? "new_wad" : "new_pk3").replace(' ', '_') + ext);
         Ui.prompt(c, L.t("save_as"), def.getPath(), s -> {
-            File f = new File(s.trim());
-            if (!f.isAbsolute()) f = new File(def.getParentFile(), s.trim());
-            if (f.getParentFile() != null) f.getParentFile().mkdirs();
-            doSave(f, null);
+            File f = target(s.trim(), def);
+            if (f == null) return;
+            if (a.file != null && f.equals(a.file)) { write(f, then); return; }
+            if (c.openElsewhere(f, a)) { Ui.toast(L.t("file_open_elsewhere")); return; }   // its lazy entries would read from the replaced file
+            if (f.exists()) Ui.confirm(c, L.f("overwrite_q", f.getName()), () -> write(f, then));
+            else write(f, then);
         });
     }
 
-    /** Every save path goes through the duplicate policy: keep all copies, or keep one per path / lump name. */
-    void doSave(File f, Runnable then) {
-        List<Archive.DupGroup> g = a.duplicateGroups();
-        if (g.isEmpty()) { write(f, then); return; }
-        int pref = Prefs.i("dup_choice", 0);   // 0 ask, 1 keep, 2 remove
-        if (pref == 1) { write(f, then); return; }
-        if (pref == 2) { removeDups(false); write(f, then); return; }
-        CheckBox cb = new CheckBox(c);
-        cb.setText(L.t("remember_choice")); cb.setTextColor(Theme.text); cb.setChecked(false);
-        new AlertDialog.Builder(c).setTitle(L.t("dup_title")).setMessage(L.f("dup_msg", g.size())).setView(Ui.pad(cb))
-                .setPositiveButton(L.t("keep"), (d, w) -> { if (cb.isChecked()) Prefs.put("dup_choice", 1); write(f, then); })
-                .setNegativeButton(L.t("remove"), (d, w) -> { if (cb.isChecked()) Prefs.put("dup_choice", 2); removeDups(false); write(f, then); })
-                .setNeutralButton(L.t("cancel"), null).show();
+    /** The path as typed (or a name inside the suggested folder); the extension always matches the kind of archive. */
+    File target(String s, File def) {
+        if (s.isEmpty()) return null;
+        File f = new File(s);
+        if (!f.isAbsolute()) f = new File(def.getParentFile(), s);
+        String n = f.getName().toLowerCase(Locale.ROOT);
+        boolean ok = a.kind == Archive.WAD ? n.endsWith(".wad") : Archive.looksLikeArchive(n) && !n.endsWith(".wad");
+        return ok ? f : new File(f.getParentFile(), f.getName() + (a.kind == Archive.WAD ? ".wad" : ".pk3"));
     }
 
+    void write(File f, Runnable then) {
+        c.busy(L.t("saving"), () -> a.save(f), err -> {
+            if (err != null) { Ui.info(c, L.t("save_fail"), Ui.err(err)); refresh(); return; }
+            Res.forget(f);
+            boolean embedded = false;
+            if (a.host != null) {
+                try {
+                    if (c.hasArchive(a.host)) { a.syncHost(); embedded = true; } else Ui.toast(L.t("host_closed"));
+                } catch (IOException x) { Ui.info(c, L.t("save_fail"), Ui.err(x)); }
+            }
+            Ui.toast(L.t(embedded ? "saved_host" : "saved"));
+            refresh();
+            c.refreshTabs();
+            if (then != null) then.run();
+        });
+    }
+
+    /** Manual cleanup of repeated paths / lump names (see the Duplicates menu). Saving never removes anything by itself. */
     void removeDups(boolean keepLast) {
         a.pushUndo();
         int n = a.removeDuplicates(keepLast, null);
         sel.clear();
         if (n > 0) Ui.toast(L.f("dup_removed", n));
         refresh();
-    }
-
-    void write(File f, Runnable then) {
-        boolean bk = Prefs.b("backup_bk", true);
-        c.busy(L.t("saving"), () -> a.save(f, bk), err -> {
-            if (err != null) Ui.toast(L.t("save_fail") + ": " + err.getMessage());
-            else { Ui.toast(a.lastBackup != null ? L.t("saved") + " · " + L.f("backup_saved", a.lastBackup.getName()) : L.t("saved")); if (then != null) then.run(); }
-            refresh();
-        });
     }
 
     void undo() { if (a.undo()) { sel.clear(); refresh(); } else Ui.toast(L.t("nothing_undo")); }

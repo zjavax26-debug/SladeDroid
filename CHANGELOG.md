@@ -1,5 +1,21 @@
 # Cambios
 
+## 1.3 — abrir y guardar rehechos
+- **Guardado único y seguro** (`Archive.save`): temporal oculto → fsync → **verificación** (cabecera, directorio y CRC por lump / registros y datos editados en PK3) →
+  `rename` atómico. El original no se toca hasta que la copia nueva está completa y correcta; si falla, queda intacto y no sobran archivos.
+  Comprueba espacio libre, carpeta escribible y que el archivo no haya sido modificado por otra app mientras estaba abierto. Recupera restos de un guardado interrumpido.
+- **Eliminadas las copias `.bk`**, el ajuste *Copia .bk* y todo su código (`Archive.backupName`, `lastBackup`, copia en `EntryPanel`).
+- **Eliminada la pregunta de duplicados al guardar** y el ajuste asociado: se conservan siempre todas las copias; limpieza manual en *Duplicados…*.
+- **Abrir**: lectura de WAD reescrita (tamaños sin signo, lumps truncados se recortan a los bytes reales —sin contar el directorio—, directorio inválido = error claro),
+  errores con código traducido (`ArchiveError`), un WAD se detecta por su cabecera aunque tenga otra extensión, reparaciones avisadas con un solo aviso (ya no una ventana).
+- **Integración del editor de sprites / editores de entradas**: una sola función `commit()` (aplica al archivo con deshacer, o escribe el archivo suelto de forma atómica);
+  el guardado propio de cada editor y su copia `.bk` desaparecen. Nuevo *Guardar el archivo en disco* dentro de los editores. Mensaje *Aplicado al archivo* en vez de un
+  *Guardado* engañoso.
+- **Pregunta de cambios sin guardar unificada** (*Guardar / No guardar / Cancelar*) para archivos, sprites, texto, hex y mapas, y una sola al salir de la app (*Guardar todo*).
+- **WAD/PK3 dentro de un PK3**: se guarda de vuelta en su entrada del contenedor.
+- *Guardar como*: confirma solo si el destino existe, corrige la extensión y rechaza un archivo abierto en otra pestaña. Un archivo nuevo vacío ya no cuenta como modificado.
+- Textos obsoletos eliminados y nuevos textos de error ES/EN. Nuevas pruebas JVM: `core-tests/SaveTest.java`.
+
 ## 1.2
 - **Barras de botones personalizables** (*Ajustes ▸ Botones / Barra de herramientas*): ordena arrastrando el asa ≡, activa o desactiva con las casillas,
   *Guardar* / *Cancelar* y *Reiniciar*. Tres barras: **explorador**, **archivos (WAD/PK3)** y **editor de texto**. Los iconos se dibujan por código (sin imágenes).

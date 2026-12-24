@@ -68,7 +68,8 @@ class TextPanel extends EntryPanel {
     boolean dirty() { return dirty; }
     String label() { return dirty ? title + " •" : title; }
 
-    void save() { commit(et.getText().toString().getBytes(cs)); dirty = false; MainActivity.I.refreshTabs(); }
+    void save() { if (commit(et.getText().toString().getBytes(cs))) dirty = false; MainActivity.I.refreshTabs(); }
+    void saveThen(Runnable ok) { if (dirty) save(); if (!dirty) ok.run(); }
 
     void find() {
         Ui.prompt(MainActivity.I, L.t("find"), "", s -> {
@@ -117,7 +118,7 @@ class TextPanel extends EntryPanel {
 
     void menu(View v) {
         Ui.menu(MainActivity.I, v, new String[]{L.t("find"), L.t("goto_line"), (Prefs.b("linenums", true) ? "☑ " : "☐ ") + L.t("line_numbers"), L.t("wrap"),
-                (syntax ? "☑ " : "☐ ") + L.t("syntax"), L.t("export"), L.t("view_hex"), L.t("buttons")}, new Runnable[]{
+                (syntax ? "☑ " : "☐ ") + L.t("syntax"), L.t("export"), L.t("view_hex"), L.t("save_archive"), L.t("buttons")}, new Runnable[]{
                 this::find,
                 this::gotoLine,
                 this::toggleNumbers,
@@ -125,6 +126,7 @@ class TextPanel extends EntryPanel {
                 this::toggleSyntax,
                 () -> export(e.name + ".txt", et.getText().toString().getBytes(cs)),
                 () -> MainActivity.I.openHex(a, e),
+                this::saveArchive,
                 () -> ButtonsDialog.edit(MainActivity.I, "text", null)});
     }
 }

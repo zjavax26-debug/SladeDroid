@@ -70,7 +70,8 @@ class HexPanel extends EntryPanel {
         });
     }
 
-    void save() { commit(d); dirty = false; MainActivity.I.refreshTabs(); }
+    void save() { if (commit(d)) dirty = false; MainActivity.I.refreshTabs(); }
+    void saveThen(Runnable ok) { if (dirty) save(); if (!dirty) ok.run(); }
     void menu(View v) {
         Ui.menu(MainActivity.I, v, new String[]{L.t("export")}, new Runnable[]{() -> export(Fmt.fileName(e, a), d)});
     }

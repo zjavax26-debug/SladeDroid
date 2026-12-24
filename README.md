@@ -26,12 +26,23 @@ lista de entradas con tipo detectado, búsqueda, filtros, carpetas dentro de PK3
 renombrar, eliminar, duplicar, copiar/cortar/pegar entre archivos, subir/bajar lumps, propiedades, lista de mapas, IWAD↔PWAD,
 **deshacer / rehacer a nivel de archivo**, **información del archivo** (tipo, tamaño, sprites totales, sprites y lumps duplicados con lista).
 
-**PK3/ZIP con entradas duplicadas** (los SLADE antiguos guardaban la misma ruta varias veces): ahora se abren, se muestran con la marca ⚠ *duplicado*
-y cada copia se lee de su propio offset (Android rechazaba estos ZIP con "Duplicate entry name"). Al guardar se conservan **todas** las copias
-(antes se descartaban en silencio) o, si lo eliges, se deja una por nombre (la editada, o la primera). Menú *Duplicados…*: ver, quitar conservando
-la primera/editada, o quitar conservando la última (la que usa el motor). Se puede recordar la elección (Ajustes). Un ZIP con el directorio
-central dañado o truncado se **recupera** leyendo las cabeceras locales. Soporta Zip64, descriptores de datos y archivos con datos antepuestos.
-El guardado valida el archivo escrito y, con la opción activada (por defecto), **conserva la versión anterior como `nombre.bk`** (`.bk1`, `.bk2`… nunca sobrescribe).
+**Abrir y guardar (reescrito en 1.3)** — una sola ruta, sin preguntas innecesarias:
+- *Abrir*: solo lee el directorio (las entradas se cargan al usarlas) y **nunca escribe**. Un WAD se reconoce por su cabecera aunque tenga otra extensión.
+  Si hay partes dañadas (lump que se pasa del final del archivo, directorio ZIP roto) se reparan en memoria, se avisa con **un aviso** y el archivo queda marcado
+  para guardar una copia limpia. Los errores salen con un mensaje claro (vacío, no es un WAD/PK3, directorio inválido, descarga incompleta…).
+- *Lector/escritor ZIP propio* (`core/Zip.java`): abre PK3 con rutas repetidas (cada copia se lee de su offset; `java.util.zip` las rechazaba), recupera un directorio
+  central dañado leyendo las cabeceras locales y soporta Zip64, descriptores de datos y datos antepuestos.
+- *Guardar / Guardar como*: se escribe un archivo temporal oculto junto al destino, se fuerza a disco, **se verifica** (cabecera, directorio y CRC de cada lump en WAD;
+  registros y datos editados en PK3) y solo entonces reemplaza al original con un `rename` atómico. Si algo falla (disco lleno, carpeta de solo lectura, error de escritura)
+  el original queda **intacto** y el temporal se borra. Por eso **ya no hay copias `.bk`**: no hacen falta y ensuciaban las carpetas.
+  Antes de escribir se comprueba el espacio libre y que otra app no haya cambiado el archivo mientras estaba abierto.
+- *Guardar como* solo pregunta si el destino ya existe (¿reemplazar?), corrige la extensión según el tipo y no deja sobrescribir un archivo abierto en otra pestaña.
+- *Duplicados*: **nunca se descartan al guardar** y no se pregunta nada. Se ven con la marca ⚠ y el menú *Duplicados…* permite verlos o quitarlos a mano.
+  (En un WAD los nombres repetidos son normales; en un PK3 los de los SLADE antiguos se conservan todos.)
+- *Cambios sin guardar*: la misma pregunta en toda la app — **Guardar / No guardar / Cancelar** — al cerrar una pestaña, y una sola pregunta para todas al salir.
+- *Editores de entradas* (sprites, texto, hex, sonido, mapa…): **aplican** el cambio al archivo en memoria (con deshacer) y la pestaña muestra •; el archivo se escribe con
+  *Guardar* o con *Guardar el archivo en disco* desde el propio editor. Un archivo suelto (abierto desde el explorador) se reemplaza al momento, de forma atómica.
+- *WAD dentro de un PK3* (p. ej. `maps/MAP01.wad`): al guardarlo se escribe de vuelta en su contenedor (antes los cambios se perdían en una copia temporal).
 
 **Editor de gráficos / sprites** (todo lo de *Sprite Offset*): gráficos Doom, flats y PNG/JPG/GIF/BMP.
 Vista **Auto / Sprite / HUD** (Auto se decide con los offsets originales; HUD = pantalla 320×200 con la línea de la barra de estado), **offsets X/Y**
@@ -68,7 +79,7 @@ Algunas se cubren con plugins (ver `PLUGINS.md`): nodos (ZDBSP/ZenNode), FluidSy
 ## Verificación (sin Android Studio)
 - `sh core-tests/run.sh` — pruebas del núcleo en la JVM: formatos, **ZIP con duplicados** (con tu archivo real en `core-tests/fixtures/duplicate.zip`),
   descriptores de datos, directorio dañado/truncado, datos antepuestos, Zip64 (70 000 entradas), PNG `grAb`, modos Auto/HUD, reemplazo de colores,
-  ENDOOM, duplicados en WAD (lumps de mapa por mapa), deshacer/rehacer, guardado con `.bk` y la **búsqueda recursiva** (nombre/contenido/dentro de WAD y PK3, filtros, orden de botones). Los ZIP generados también se validaron con `unzip -t` y `zipfile` de Python.
+  ENDOOM, duplicados en WAD (lumps de mapa por mapa), deshacer/rehacer, **guardado atómico y verificado** (`SaveTest`) y la **búsqueda recursiva** (nombre/contenido/dentro de WAD y PK3, filtros, orden de botones). Los ZIP generados también se validaron con `unzip -t` y `zipfile` de Python.
 - `sh tools/check-android.sh` — compila **toda** la app contra los stubs de la API 34 (`android.jar`) y prueba el resaltador. Detecta errores de
   sintaxis/API, pero **no ejecuta** la interfaz: conviene probarla en un dispositivo.
 

@@ -254,20 +254,44 @@ public class MainActivity extends Activity {
         if (drawerOpen) { closeDrawer(); return; }
         if (cur >= 0 && tabs.get(cur).back()) return;
         if (tabs.size() > 1) { closeTab(tabs.get(cur)); return; }
-        boolean dirty = false;
-        for (Panel p : tabs) dirty |= p.dirty();
-        if (dirty) Ui.confirm(this, L.t("discard_q"), this::finish); else finish();
+        exitApp();
+    }
+
+    /** Leaving with unsaved work: one question for all tabs (Save all / Don't save / Cancel). */
+    void exitApp() {
+        ArrayList<Panel> dirty = new ArrayList<>();
+        for (Panel p : tabs) if (p.dirty()) dirty.add(p);
+        if (dirty.isEmpty()) { finish(); return; }
+        String msg = dirty.size() == 1 ? L.f("unsaved_name", Panel.plain(dirty.get(0).label())) : L.f("unsaved_n", dirty.size());
+        Ui.unsaved(this, msg, () -> saveAll(dirty, 0, this::finish), this::finish);
+    }
+
+    /** Saves the dirty tabs one after another (saving is asynchronous); stops if one fails or is cancelled. */
+    void saveAll(ArrayList<Panel> l, int i, Runnable done) {
+        while (i < l.size() && !l.get(i).dirty()) i++;
+        if (i >= l.size()) { done.run(); return; }
+        final int next = i + 1;
+        l.get(i).saveThen(() -> saveAll(l, next, done));
     }
 
     // ------------------------------------------------------------ opening things
     void openFile(File f) {
         String n = f.getName().toLowerCase(Locale.ROOT);
-        if (Archive.looksLikeArchive(n)) { openArchive(f); return; }
+        if (Archive.looksLikeArchive(n) || isWad(f)) { openArchive(f); return; }
         if (VideoPanel.isVideo(n)) { addTab(new VideoPanel(f)); return; }
         if (f.length() > 48L * 1024 * 1024) { Ui.toast(L.t("too_big")); return; }
         Entry e = Entry.ofFile(f);
         e.type = Types.quick(f.getName(), "", true);
         openEntry(null, e);
+    }
+
+    /** Recognises a WAD by its header, so ".lmp", ".bak" or extension-less copies still open as archives. */
+    static boolean isWad(File f) {
+        if (f.length() < 12) return false;
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] h = new byte[4];
+            return in.read(h) == 4 && (h[0] == 'I' || h[0] == 'P') && h[1] == 'W' && h[2] == 'A' && h[3] == 'D';
+        } catch (IOException x) { return false; }
     }
 
     void openHexFile(File f) { if (f.length() > 48L * 1024 * 1024) { Ui.toast(L.t("too_big")); return; } openHex(null, Entry.ofFile(f)); }
@@ -282,13 +306,11 @@ public class MainActivity extends Activity {
         }
         final Archive[] r = new Archive[1];
         busy(L.t("opening"), () -> r[0] = Archive.open(f), err -> {
-            if (err != null) Ui.toast(L.t("open_fail") + ": " + err.getMessage());
-            else {
-                ArchiveView av = new ArchiveView(r[0]);
-                addTab(av);
-                if (r[0].recovered > 0) Ui.info(this, f.getName(), L.f("recovered_msg", r[0].recovered));
-                if (then != null) then.run(av);
-            }
+            if (err != null) { Ui.info(this, L.t("open_fail"), Ui.err(err)); return; }
+            ArchiveView av = new ArchiveView(r[0]);
+            addTab(av);
+            if (r[0].recovered > 0) Ui.toast(L.f("recovered_msg", r[0].recovered));
+            if (then != null) then.run(av);
         });
     }
 
@@ -299,8 +321,7 @@ public class MainActivity extends Activity {
 
     void newArchive(int kind, File dir) {
         Archive a = new Archive(kind);
-        a.modified = true;
-        addTab(new ArchiveView(a));
+        addTab(new ArchiveView(a));      // empty: nothing to lose yet, it becomes modified with the first edit
     }
 
     void openMap(Archive a, int head) {
@@ -333,7 +354,7 @@ public class MainActivity extends Activity {
             case Types.SOUND: case Types.WAV: case Types.AUDIO: case Types.MUS: case Types.MIDI:
                 if ((p = existing(e, SoundPanel.class)) == null) p = new SoundPanel(a, e, t); break;
             case Types.TEXTURES: case Types.PNAMES: if ((p = existing(e, TexturePanel.class)) == null) p = new TexturePanel(a, e, t); break;
-            case Types.ARCHIVE: openEmbedded(e); return;
+            case Types.ARCHIVE: openEmbedded(a, e); return;
             case Types.VIDEO: openEmbeddedVideo(e); return;
             case Types.ENDOOM: if ((p = existing(e, EndoomPanel.class)) == null) p = new EndoomPanel(a, e); break;
             default: if ((p = existing(e, HexPanel.class)) == null) p = new HexPanel(a, e);
@@ -349,14 +370,40 @@ public class MainActivity extends Activity {
         openEntry(a, e);
     }
 
-    void openEmbedded(Entry e) {
+    /**
+     * WAD / PK3 stored inside another archive (maps/MAP01.wad...). It is opened from a private copy and linked to its entry:
+     * saving the inner archive writes it back into the entry of the container, which then needs its own Save.
+     */
+    void openEmbedded(Archive host, Entry e) {
         try {
-            File d = new File(getCacheDir(), "emb"); d.mkdirs();
+            String key = Integer.toHexString(((host != null && host.file != null ? host.file.getPath() : "") + "!" + e.path()).hashCode());
+            File d = new File(getCacheDir(), "emb/" + key); d.mkdirs();
             File f = new File(d, Fmt.safe(e.name, false));
+            for (int i = 0; i < tabs.size(); i++) {           // already open: never overwrite a copy that a tab reads from
+                Panel p = tabs.get(i);
+                if (p instanceof ArchiveView && f.equals(((ArchiveView) p).a.file)) { select(i); return; }
+            }
             try (FileOutputStream o = new FileOutputStream(f)) { e.writeTo(o); }
-            openArchive(f);
-            Ui.toast(L.t("embedded_hint"));
-        } catch (IOException x) { Ui.toast(String.valueOf(x.getMessage())); }
+            openArchive(f, av -> { av.a.host = host; av.a.hostEntry = e; });
+            if (host != null) Ui.toast(L.t("embedded_hint"));
+        } catch (IOException x) { Ui.toast(Ui.err(x)); }
+    }
+
+    /** Same as Save in the archive's own tab. */
+    void saveArchiveOf(Archive a) {
+        for (Panel p : tabs) if (p instanceof ArchiveView && ((ArchiveView) p).a == a) { ((ArchiveView) p).save(); return; }
+        Ui.toast(L.t("not_found"));
+    }
+
+    boolean hasArchive(Archive a) {
+        for (Panel p : tabs) if (p instanceof ArchiveView && ((ArchiveView) p).a == a) return true;
+        return false;
+    }
+
+    /** Is this file the source of another open archive tab? (replacing it would break that tab's lazy entries) */
+    boolean openElsewhere(File f, Archive self) {
+        for (Panel p : tabs) if (p instanceof ArchiveView && ((ArchiveView) p).a != self && f.equals(((ArchiveView) p).a.file)) return true;
+        return false;
     }
 
     void openEmbeddedVideo(Entry e) {
@@ -497,8 +544,7 @@ public class MainActivity extends Activity {
         String lg = Prefs.s("lang", "auto");
         String[] it = {L.t("theme") + ": " + Theme.NAMES[Prefs.i("theme", 0)], L.t("language") + ": " + langs[lg.equals("en") ? 1 : lg.equals("es") ? 2 : 0],
                 L.t("base_res") + ": " + (Prefs.s("base", "").isEmpty() ? "-" : new File(Prefs.s("base", "")).getName()), L.t("hidden") + ": " + (Prefs.b("hidden", false) ? "ON" : "OFF"),
-                L.t("backup_bk") + ": " + (Prefs.b("backup_bk", true) ? "ON" : "OFF"),
-                L.t("dup_pref") + ": " + new String[]{L.t("dup_choice_ask"), L.t("dup_choice_keep"), L.t("dup_choice_remove")}[Prefs.i("dup_choice", 0)], L.t("buttons") + " / " + L.t("toolbar"),
+                L.t("buttons") + " / " + L.t("toolbar"),
                 L.t("line_numbers") + ": " + (Prefs.b("linenums", true) ? "ON" : "OFF")};
         Ui.choose(this, L.t("settings"), it, i -> {
             switch (i) {
@@ -506,16 +552,14 @@ public class MainActivity extends Activity {
                 case 1: Ui.choose(this, L.t("language"), langs, k -> { Prefs.put("lang", k == 1 ? "en" : k == 2 ? "es" : "auto"); restart(); }); break;
                 case 2: Ui.prompt(this, L.t("base_res"), Prefs.s("base", ""), s -> { Prefs.put("base", s.trim()); Ui.toast(L.t("base_hint")); }); break;
                 case 3: Prefs.put("hidden", !Prefs.b("hidden", false)); break;
-                case 4: Prefs.put("backup_bk", !Prefs.b("backup_bk", true)); break;
-                case 5: Prefs.put("dup_choice", (Prefs.i("dup_choice", 0) + 1) % 3); break;
-                case 6: ButtonsDialog.menu(this); break;
+                case 4: ButtonsDialog.menu(this); break;
                 default: Prefs.put("linenums", !Prefs.b("linenums", true)); break;
             }
         });
     }
 
     void about() {
-        Ui.info(this, "SladeDroid 1.2", L.t("about_text"));
+        Ui.info(this, "SladeDroid 1.3", L.t("about_text"));
     }
 
     void restart() {

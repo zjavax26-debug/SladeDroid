@@ -26,37 +26,62 @@ public class Archive {
     }
 
     // ---------------------------------------------------------------- open
+    /** Size and time of the file as opened / last saved: lazy entries read from it, so a change behind our back must be noticed. */
+    long sigLen = -1, sigTime;
+    /** Set when this archive was opened from an entry of another one (e.g. maps/MAP01.wad inside a PK3). */
+    public Archive host;
+    public Entry hostEntry;
+
+    /**
+     * Opens a WAD or a PK3/ZIP. Only the directory is read (entries load on demand) and nothing is ever written.
+     * Damaged parts are repaired in memory and counted in {@link #recovered}; the archive is then marked modified so
+     * that saving writes a clean copy.
+     */
     public static Archive open(File f) throws IOException {
+        if (!f.isFile()) throw new ArchiveError("missing", f.getName());
+        long len = f.length();
+        if (len == 0) throw new ArchiveError("empty", f.getName());
+        Archive a = null;
         try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
-            if (r.length() >= 12) {
+            if (len >= 12) {
                 byte[] h = new byte[4];
                 r.readFully(h);
                 String id = new String(h, StandardCharsets.ISO_8859_1);
-                if (id.equals("IWAD") || id.equals("PWAD")) return readWad(f, r, id.equals("IWAD"));
+                if (id.equals("IWAD") || id.equals("PWAD")) a = readWad(f, r, id.equals("IWAD"), len);
             }
         }
-        return readZip(f);
+        if (a == null) {
+            try { a = readZip(f); } catch (IOException x) { throw new ArchiveError("not_archive", f.getName()); }
+        }
+        a.sigLen = len; a.sigTime = f.lastModified();
+        return a;
     }
 
-    static Archive readWad(File f, RandomAccessFile r, boolean iwad) throws IOException {
+    static Archive readWad(File f, RandomAccessFile r, boolean iwad, long flen) throws IOException {
         byte[] h = new byte[12];
         r.seek(0); r.readFully(h);
         int n = Bin.i32(h, 4);
-        long ofs = Bin.i32(h, 8) & 0xffffffffL, flen = r.length();
-        if (n < 0 || ofs < 12 || ofs + 16L * n > flen) throw new IOException("Invalid WAD directory");
+        long ofs = Bin.i32(h, 8) & 0xffffffffL;
+        if (n < 0 || n > 4_000_000 || ofs < 12 || ofs + 16L * n > flen) throw new ArchiveError("bad_wad", f.getName());
         byte[] d = new byte[n * 16];
         r.seek(ofs); r.readFully(d);
         Archive a = new Archive(WAD);
         a.iwad = iwad; a.file = f;
         for (int i = 0; i < n; i++) {
             int p = i * 16;
-            long pos = Bin.i32(d, p) & 0xffffffffL;
-            int sz = Bin.i32(d, p + 4);
+            long pos = Bin.i32(d, p) & 0xffffffffL, sz = Bin.i32(d, p + 4) & 0xffffffffL;   // both unsigned in the format
             Entry e = new Entry(Bin.name8(d, p + 8));
-            e.data = null; e.src = f; e.off = pos; e.len = sz;
-            if (sz < 0 || pos + sz > flen) { e.len = 0; e.off = 0; }
+            e.data = null; e.src = f; e.off = pos;
+            if (sz > 0 && pos + sz > flen) {                                   // truncated lump: keep the bytes that exist
+                long lim = pos < ofs ? ofs : flen;                              // (the directory is not lump data)
+                sz = pos < lim ? lim - pos : 0;
+                a.recovered++;
+            }
+            if (sz > Integer.MAX_VALUE) { sz = Integer.MAX_VALUE; a.recovered++; }
+            e.len = (int) sz;
             a.entries.add(e);
         }
+        if (a.recovered > 0) a.modified = true;
         return a;
     }
 
@@ -202,67 +227,51 @@ public class Archive {
     public boolean redo() { if (redoS.isEmpty()) return false; undoS.push(snapshot()); restore(redoS.pop()); return true; }
 
     // ---------------------------------------------------------------- save
-    static class Cnt extends FilterOutputStream {
+    static final class Cnt extends FilterOutputStream {
         long n;
         Cnt(OutputStream o) { super(o); }
         @Override public void write(int b) throws IOException { out.write(b); n++; }
         @Override public void write(byte[] b, int o, int l) throws IOException { out.write(b, o, l); n += l; }
     }
 
-    public void save(File dst) throws IOException { save(dst, false); }
+    static final OutputStream NULL = new OutputStream() {
+        @Override public void write(int b) { }
+        @Override public void write(byte[] b, int o, int l) { }
+    };
 
-    /** Rebuilds into a temp file, validates it, then installs it; with {@code backup} the old file is kept as name.bk. */
-    public void save(File dst, boolean backup) throws IOException {
-        File tmp = new File(dst.getPath() + ".tmp");
+    /**
+     * Writes the archive to {@code dst} (the current file or a new one). The one and only save path:
+     * <ol>
+     *   <li>checks that the source file is unchanged and that the target folder is writable with enough free space;</li>
+     *   <li>writes everything to a hidden temp file next to the target (entries are streamed, never all in memory);</li>
+     *   <li>verifies the temp file: header / directory, every lump's CRC (WAD) or every record and edited entry (ZIP);</li>
+     *   <li>swaps it in atomically ({@link FileIO#install}).</li>
+     * </ol>
+     * If anything fails, the temp file is deleted and the original is untouched - that is why no ".bk" copy is needed.
+     * Duplicates (same path / same lump name) are written exactly as they are. On success the entries read from the new
+     * file and the undo history is cleared (its lazy sources pointed into the old file).
+     */
+    public void save(File dst) throws IOException {
+        dst = dst.getAbsoluteFile();
+        checkSource();
+        FileIO.prepare(dst, estimate());
+        File tmp = FileIO.tempFor(dst);
         int n = entries.size();
-        long[] offs = new long[n];
+        long[] offs = new long[n], crcs = new long[n];
         int[] lens = new int[n];
         Zip.Rec[] zrec = new Zip.Rec[n];
-        if (kind == WAD) {
-            long dirOfs;
-            try (Cnt out = new Cnt(new BufferedOutputStream(new FileOutputStream(tmp), 1 << 16))) {
-                out.write(new byte[12]);
-                for (int i = 0; i < n; i++) {
-                    Entry e = entries.get(i);
-                    offs[i] = out.n;
-                    e.writeTo(out);
-                    lens[i] = (int) (out.n - offs[i]);
-                }
-                dirOfs = out.n;
-                byte[] dir = new byte[n * 16];
-                for (int i = 0; i < n; i++) {
-                    Bin.p32(dir, i * 16, (int) offs[i]);
-                    Bin.p32(dir, i * 16 + 4, lens[i]);
-                    Bin.putName8(dir, i * 16 + 8, entries.get(i).name);
-                }
-                out.write(dir);
-            }
-            try (RandomAccessFile r = new RandomAccessFile(tmp, "rw")) {
-                byte[] h = new byte[12];
-                System.arraycopy((iwad ? "IWAD" : "PWAD").getBytes(StandardCharsets.ISO_8859_1), 0, h, 0, 4);
-                Bin.p32(h, 4, n); Bin.p32(h, 8, (int) dirOfs);
-                r.seek(0); r.write(h);
-            }
-        } else {
-            // Every entry is written, duplicates included (the old code silently dropped repeated paths = data loss).
-            try (Zip.Out zo = new Zip.Out(new BufferedOutputStream(new FileOutputStream(tmp), 1 << 16))) {
-                for (int i = 0; i < n; i++) {
-                    Entry e = entries.get(i);
-                    lens[i] = e.size();
-                    Zip.Rec z;
-                    if (e.data != null) z = zo.addBytes(e.path(), e.data);
-                    else if (e.zipName != null && e.src != null && (e.zmethod == 0 || e.zmethod == 8))
-                        z = zo.addRaw(e.path(), e.src, e.zoff, e.zmethod, e.zcsize, e.zcrc, e.len);
-                    else z = zo.addStream(e.path(), e);
-                    zrec[i] = z;
-                }
-            }
+        boolean[] raw = new boolean[n];
+        try {
+            if (kind == WAD) writeWad(tmp, offs, lens, crcs); else writeZip(tmp, lens, zrec, raw);
+            FileIO.sync(tmp);
+            verify(tmp, offs, lens, crcs, zrec, raw);
+            FileIO.install(tmp, dst);
+        } catch (IOException | RuntimeException x) {
+            tmp.delete();
+            throw x;
         }
-        validate(tmp, kind == ZIP ? countNamed() : n);
-        lastBackup = null;
-        install(tmp, dst, backup);
+        // The new file is installed: from now on every entry reads from it.
         file = dst;
-        undoS.clear(); redoS.clear();   // lazy sources just moved to the new file: old snapshots would point at stale offsets
         for (int i = 0; i < n; i++) {
             Entry e = entries.get(i);
             e.src = dst; e.data = null; e.dirty = false;
@@ -270,50 +279,130 @@ public class Archive {
             if (kind == WAD) { e.off = offs[i]; e.zipName = null; }
             else { Zip.Rec z = zrec[i]; e.zipName = e.path(); e.zoff = z.off; e.zmethod = z.method; e.zcsize = z.csize; e.zcrc = z.crc; e.len = (int) z.usize; }
         }
+        sigLen = dst.length(); sigTime = dst.lastModified();
+        undoS.clear(); redoS.clear();
         modified = false;
     }
 
-    /** Backup written by the last save(…, true), or null. */
-    public File lastBackup;
-
-    int countNamed() { int c = 0; for (Entry e : entries) if (!e.name.isEmpty()) c++; return c; }
-
-    static void validate(File tmp, int expected) throws IOException {
-        Archive v;
-        try { v = open(tmp); } catch (IOException x) { tmp.delete(); throw new IOException("Validation failed: " + x.getMessage()); }
-        if (v.entries.size() != expected) { tmp.delete(); throw new IOException("Validation failed: " + v.entries.size() + " of " + expected + " entries"); }
+    /** Lazy entries read from the opened file: refuse to rebuild if another app changed it meanwhile (offsets would be wrong). */
+    private void checkSource() throws IOException {
+        if (file == null || sigLen < 0) return;
+        boolean lazy = false;
+        for (Entry e : entries) if (e.data == null && file.equals(e.src)) { lazy = true; break; }
+        if (lazy && (!file.isFile() || file.length() != sigLen || file.lastModified() != sigTime)) throw new ArchiveError("changed", file.getName());
     }
 
-    /** name.bk, or name.bk1, name.bk2... so an existing backup is never overwritten. */
-    public static File backupName(File f) {
-        File b = new File(f.getPath() + ".bk");
-        for (int i = 1; b.exists(); i++) b = new File(f.getPath() + ".bk" + i);
-        return b;
+    /** Upper bound of the bytes the new file needs (old and new files exist together while saving). */
+    private long estimate() {
+        long s = 16384L + 16L * entries.size();
+        for (Entry e : entries) s += (e.data != null ? e.data.length : e.zipName != null ? Math.max(e.zcsize, 0) : e.len) + 128;
+        return s;
     }
 
-    void install(File tmp, File dst, boolean backup) throws IOException {
-        if (!backup || !dst.exists()) { replace(tmp, dst); return; }
-        File bk = backupName(dst);
-        if (!dst.renameTo(bk)) { tmp.delete(); throw new IOException("Cannot create backup " + bk.getName()); }
-        if (!tmp.renameTo(dst)) {
-            try (InputStream in = new FileInputStream(tmp); OutputStream o = new FileOutputStream(dst)) {
-                byte[] b = new byte[65536]; int k;
-                while ((k = in.read(b)) > 0) o.write(b, 0, k);
-            } catch (IOException x) { dst.delete(); bk.renameTo(dst); tmp.delete(); throw x; }
-            tmp.delete();
-        }
-        lastBackup = bk;
-    }
-
-    static void replace(File tmp, File dst) throws IOException {
-        if (dst.exists() && !dst.delete()) { tmp.delete(); throw new IOException("Cannot overwrite " + dst); }
-        if (!tmp.renameTo(dst)) {
-            try (InputStream in = new FileInputStream(tmp); OutputStream o = new FileOutputStream(dst)) {
-                byte[] b = new byte[65536]; int k;
-                while ((k = in.read(b)) > 0) o.write(b, 0, k);
+    private void writeWad(File tmp, long[] offs, int[] lens, long[] crcs) throws IOException {
+        int n = entries.size();
+        long dirOfs;
+        try (Cnt out = new Cnt(new BufferedOutputStream(FileIO.create(tmp), 1 << 16))) {
+            out.write(new byte[12]);
+            for (int i = 0; i < n; i++) {
+                Entry e = entries.get(i);
+                offs[i] = out.n;
+                CRC32 crc = new CRC32();
+                e.writeTo(new CheckedOutputStream(out, crc));
+                crcs[i] = crc.getValue();
+                lens[i] = (int) (out.n - offs[i]);
+                if (e.data == null && e.zipName == null && lens[i] != e.len) throw new ArchiveError("changed", e.name);   // source shrank while reading
             }
-            tmp.delete();
+            dirOfs = out.n;
+            if (dirOfs + 16L * n > 0xFFFFFFFFL) throw new ArchiveError("too_big", "");
+            byte[] dir = new byte[n * 16];
+            for (int i = 0; i < n; i++) {
+                Bin.p32(dir, i * 16, (int) offs[i]);
+                Bin.p32(dir, i * 16 + 4, lens[i]);
+                Bin.putName8(dir, i * 16 + 8, entries.get(i).name);
+            }
+            out.write(dir);
         }
+        try (RandomAccessFile r = new RandomAccessFile(tmp, "rw")) {
+            byte[] h = new byte[12];
+            System.arraycopy((iwad ? "IWAD" : "PWAD").getBytes(StandardCharsets.ISO_8859_1), 0, h, 0, 4);
+            Bin.p32(h, 4, n); Bin.p32(h, 8, (int) dirOfs);
+            r.seek(0); r.write(h);
+        }
+    }
+
+    private void writeZip(File tmp, int[] lens, Zip.Rec[] zrec, boolean[] raw) throws IOException {
+        // Every entry is written, duplicates included (dropping repeated paths silently lost data in the old code).
+        try (Zip.Out zo = new Zip.Out(new BufferedOutputStream(FileIO.create(tmp), 1 << 16))) {
+            for (int i = 0; i < entries.size(); i++) {
+                Entry e = entries.get(i);
+                lens[i] = e.size();
+                if (e.data != null) zrec[i] = zo.addBytes(e.path(), e.data);
+                else if (e.zipName != null && e.src != null && (e.zmethod == 0 || e.zmethod == 8)) {
+                    zrec[i] = zo.addRaw(e.path(), e.src, e.zoff, e.zmethod, e.zcsize, e.zcrc, e.len);
+                    raw[i] = true;                       // compressed bytes copied as they are
+                } else zrec[i] = zo.addStream(e.path(), e);
+            }
+        }
+    }
+
+    static String wadName(String s) {
+        byte[] b = new byte[8];
+        Bin.putName8(b, 0, s);
+        return Bin.name8(b, 0);
+    }
+
+    /** Reads the finished temp file back: nothing is installed unless it is exactly what was meant to be written. */
+    private void verify(File tmp, long[] offs, int[] lens, long[] crcs, Zip.Rec[] zrec, boolean[] raw) throws IOException {
+        int n = entries.size();
+        if (kind == WAD) {
+            try (RandomAccessFile r = new RandomAccessFile(tmp, "r")) {
+                byte[] h = new byte[12];
+                r.readFully(h);
+                long dofs = Bin.i32(h, 8) & 0xffffffffL;
+                if (!new String(h, 0, 4, StandardCharsets.ISO_8859_1).equals(iwad ? "IWAD" : "PWAD") || Bin.i32(h, 4) != n || dofs + 16L * n != r.length())
+                    throw new ArchiveError("verify", "header");
+                byte[] d = new byte[n * 16];
+                r.seek(dofs); r.readFully(d);
+                byte[] buf = new byte[65536];
+                for (int i = 0; i < n; i++) {
+                    int p = i * 16;
+                    if ((Bin.i32(d, p) & 0xffffffffL) != offs[i] || Bin.i32(d, p + 4) != lens[i] || !Bin.name8(d, p + 8).equals(wadName(entries.get(i).name)))
+                        throw new ArchiveError("verify", entries.get(i).name);
+                    CRC32 crc = new CRC32();
+                    r.seek(offs[i]);
+                    for (int left = lens[i]; left > 0; ) {
+                        int k = r.read(buf, 0, Math.min(buf.length, left));
+                        if (k <= 0) throw new ArchiveError("verify", entries.get(i).name);
+                        crc.update(buf, 0, k);
+                        left -= k;
+                    }
+                    if (crc.getValue() != crcs[i]) throw new ArchiveError("verify", entries.get(i).name);
+                }
+            }
+        } else {
+            List<Zip.Rec> l = Zip.list(tmp);
+            if (l.size() != n) throw new ArchiveError("verify", "entries");
+            for (int i = 0; i < n; i++) {
+                Zip.Rec z = l.get(i), w = zrec[i];
+                String name = entries.get(i).path();
+                if (z.recovered || !z.name.equals(name) || z.usize != w.usize || (z.crc & 0xffffffffL) != (w.crc & 0xffffffffL)) throw new ArchiveError("verify", name);
+                if (!raw[i]) {                             // edited / new data: inflate it and compare the CRC
+                    CRC32 crc = new CRC32();
+                    Zip.extract(tmp, z.off, z.method, z.csize, new CheckedOutputStream(NULL, crc));
+                    if (crc.getValue() != (z.crc & 0xffffffffL)) throw new ArchiveError("verify", name);
+                }
+            }
+        }
+    }
+
+    /** Embedded archive: copies the saved file back into the entry of the archive that contains it. */
+    public void syncHost() throws IOException {
+        if (host == null || hostEntry == null || file == null) return;
+        byte[] d = FileIO.readAll(file);
+        host.pushUndo();
+        hostEntry.set(d);
+        host.modified = true;
     }
 
     // ---------------------------------------------------------------- queries

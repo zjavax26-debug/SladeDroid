@@ -436,8 +436,8 @@ class GfxPanel extends EntryPanel {
         if (!dirty()) { Ui.toast(L.t("no_changes")); return; }
         try {
             byte[] out = build();
+            if (!commit(out)) return;
             data = out;
-            commit(out);
             load();
         } catch (RuntimeException x) { Ui.toast(String.valueOf(x.getMessage())); }
     }
@@ -457,7 +457,7 @@ class GfxPanel extends EntryPanel {
         c.pick(false, uris -> {
             try {
                 byte[] raw = MainActivity.readUri(uris.get(0));
-                if (type == Types.IMAGE) { data = raw; commit(raw); load(); return; }
+                if (type == Types.IMAGE) { if (commit(raw)) { data = raw; load(); } return; }
                 Bitmap b = BitmapFactory.decodeByteArray(raw, 0, raw.length);
                 if (b == null) { Ui.toast(L.t("bad_image")); return; }
                 int[] pal = Gfx.palette(pp, 0);
@@ -474,7 +474,7 @@ class GfxPanel extends EntryPanel {
                     int nx = g != null ? g[0] : (failed ? bw / 2 : ox), ny = g != null ? g[1] : (failed ? bh : oy);
                     out = Gfx.encodePic(p, bw, bh, SpriteTools.clampPatch(nx), SpriteTools.clampPatch(ny), pal);
                 }
-                data = out; commit(out); load();
+                if (commit(out)) { data = out; load(); }
             } catch (Exception x) { Ui.toast(String.valueOf(x.getMessage())); }
         });
     }
@@ -485,11 +485,12 @@ class GfxPanel extends EntryPanel {
     }
 
     void menu(View v) {
-        Ui.menu(c, v, new String[]{L.t("export_png"), L.t("import_png"), L.t("offsets"), L.t("open_playpal"), L.t("zoom_fit"), L.t("zoom_100"), L.t("export_raw"), L.t("view_hex")}, new Runnable[]{
+        Ui.menu(c, v, new String[]{L.t("export_png"), L.t("import_png"), L.t("offsets"), L.t("open_playpal"), L.t("zoom_fit"), L.t("zoom_100"), L.t("export_raw"), L.t("view_hex"), L.t("save_archive")}, new Runnable[]{
                 this::exportPng, this::importPng, this::offsetsDialog, this::loadPlaypal,
                 () -> ov.resetView(), () -> ov.setZoom(100),
                 () -> export(Fmt.fileName(e, a), dirty() && !failed ? build() : data),
-                () -> c.openHex(a, e)});
+                () -> c.openHex(a, e),
+                this::saveArchive});
     }
 
     // ------------------------------------------------------------ Panel
@@ -506,11 +507,5 @@ class GfxPanel extends EntryPanel {
 
     void close() { h.removeCallbacksAndMessages(null); if (full) setFull(false); }
 
-    void confirmClose(Runnable ok) {
-        if (!dirty()) { ok.run(); return; }
-        new AlertDialog.Builder(c).setTitle(L.t("unsaved_sprite")).setMessage(L.f("unsaved_sprite_msg", e.name))
-                .setPositiveButton(L.t("save"), (d, wi) -> { save(); ok.run(); })
-                .setNegativeButton(L.t("discard"), (d, wi) -> ok.run())
-                .setNeutralButton(L.t("cancel"), null).show();
-    }
+    void saveThen(Runnable ok) { if (dirty()) save(); if (!dirty()) ok.run(); }
 }

@@ -174,6 +174,8 @@ class MapPanel extends Panel implements MapCanvas.Listener {
         });
     }
 
+    void saveThen(Runnable ok) { save(); if (!changed) ok.run(); }
+
     void save() {
         if (!m.editable()) { Ui.toast(L.t("readonly")); return; }
         a.pushUndo();
